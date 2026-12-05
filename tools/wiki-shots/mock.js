@@ -15,7 +15,7 @@ module.exports = function installMock(cfg) {
   const never = () => new Promise(() => {});
   const answers = {
     overview: () => clone(cfg.ov),
-    latest: ({ id }) => (cfg.latest[id] ? clone(cfg.latest[id]) : Promise.reject("No release on this channel yet.")),
+    latest: ({ id }) => (cfg.latest[id] ? { release: clone(cfg.latest[id]) } : Promise.reject("No release on this channel yet.")),
     launcher_update_check: () => clone(cfg.launcherUpdate),
     crash_check: () => clone(cfg.crashes || []),
     crash_ack: () => null,

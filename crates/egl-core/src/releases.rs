@@ -5,7 +5,7 @@ use crate::catalog::Channel;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GhRelease {
     pub tag_name: String,
     #[serde(default)]
@@ -24,7 +24,7 @@ pub struct GhRelease {
     pub assets: Vec<GhAsset>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GhAsset {
     pub name: String,
     pub size: u64,

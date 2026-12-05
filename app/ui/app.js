@@ -9,7 +9,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 let ov = null;          // overview from Rust
 let sel = null;         // selected game id
-const latest = {};      // id -> { release } | { error }
+const latest = {};      // id -> { release, held } | { error }
 let installing = null;  // id being installed
 
 function toast(text) {
@@ -70,6 +70,13 @@ function renderList() {
   }).join("");
 }
 
+// GitHub refused a newer look: the newest release shown is from the list the launcher kept.
+function heldNote(l) {
+  if (!l.held) return "";
+  const at = new Date(l.held.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return ` (as of ${at}: ${l.held.reason})`;
+}
+
 function row(k, v, action, data) {
   const btn = action ? `<button class="link" ${data}>${esc(action)}</button>` : "";
   return `<div class="row"><span class="k">${esc(k)}</span><span class="v" title="${esc(v)}">${esc(v)}</span>${btn}</div>`;
@@ -84,7 +91,7 @@ function renderDetail() {
   rows.push(row("Game folder", g.game ? g.game.dir : "Not found in any Steam library", g.game ? "Change" : "Pick folder", 'data-do="find"'));
   if (g.versionLabel) rows.push(row("Version found", g.versionLabel + " (app " + g.game.appid + ")"));
   const have = g.installed ? g.installed.tag : "Not installed";
-  const avail = l ? (l.release ? l.release.tag : "Could not check: " + l.error) : "Checking…";
+  const avail = l ? (l.release ? l.release.tag + heldNote(l) : "Could not check: " + l.error) : "Checking…";
   rows.push(row("Mod version", g.installed ? `${have} installed · newest ${avail}` : `${have} · newest ${avail}`, l && l.release ? "What changed" : "", 'data-do="notes"'));
   rows.push(row("Channel", channelLabel(g), g.channels.length > 1 ? "‹ " + channelLabel(g) + " ›" : "", 'data-do="channel"'));
   if (g.installed) rows.push(row("Mod folder", g.installed.dir + (g.installed.adopted ? " (taken over)" : ""), "Open", 'data-folder="mod"'));
@@ -138,7 +145,7 @@ async function refresh() {
 }
 
 async function checkLatest(id) {
-  try { latest[id] = { release: await invoke("latest", { id }) }; }
+  try { latest[id] = await invoke("latest", { id }); }
   catch (e) { latest[id] = { error: errText(e) }; }
   if (ov) { renderList(); renderDetail(); }
 }
