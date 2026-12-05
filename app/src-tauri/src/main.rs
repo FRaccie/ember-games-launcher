@@ -6,7 +6,7 @@
 use egl_core::catalog::Catalog;
 use egl_core::install::{self, Installed, State};
 use egl_core::{
-    decklayout, edition, existing, launch, logs, package, pccheck, releases, shortcuts, status, steam, steamedit,
+    decklayout, edition, existing, feed, launch, logs, package, pccheck, releases, shortcuts, status, steam, steamedit,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,8 @@ struct App {
     catalog_source: Mutex<String>,
     state: Mutex<State>,
     http: reqwest::Client,
+    /// GitHub's release lists, kept between looks (see feed.rs).
+    feed: feed::Feed,
     busy: Mutex<Vec<String>>,
 }
 
@@ -101,27 +103,44 @@ async fn channel_releases(
     app: &App,
     id: &str,
     channel: Option<String>,
-) -> Res<(egl_core::catalog::Channel, Vec<releases::GhRelease>)> {
+) -> Res<(egl_core::catalog::Channel, feed::Listing)> {
     let game = app.game(id)?;
     let channel = channel.unwrap_or_else(|| status::channel_for(&game, &app.state.lock().unwrap()));
     let ch = game.module.channel(&channel).ok_or("unknown channel")?.clone();
-    let text = install::fetch_text(&app.http, &releases::api_url(&ch.repo)).await.map_err(|e| e.to_string())?;
-    let list = serde_json::from_str(&text).map_err(|e| format!("GitHub answered oddly: {e}"))?;
-    Ok((ch, list))
+    let listing = app.feed.list(&app.http, &ch.repo).await.map_err(|e| e.to_string())?;
+    Ok((ch, listing))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Newest {
+    release: releases::Release,
+    /// Set when GitHub refused a newer look and the release comes from the list the launcher kept.
+    held: Option<Held>,
+}
+
+#[derive(Serialize)]
+struct Held {
+    /// When the kept list was fetched (unix seconds).
+    since: u64,
+    /// GitHub's refusal, in words.
+    reason: String,
 }
 
 #[tauri::command]
-async fn latest(app: tauri::State<'_, App>, id: String, channel: Option<String>) -> Res<releases::Release> {
-    let (ch, list) = channel_releases(&app, &id, channel).await?;
-    releases::pick(&ch, &list).ok_or_else(|| format!("no {} release with a package yet", ch.label))
+async fn latest(app: tauri::State<'_, App>, id: String, channel: Option<String>) -> Res<Newest> {
+    let (ch, listing) = channel_releases(&app, &id, channel).await?;
+    let release =
+        releases::pick(&ch, &listing.releases).ok_or_else(|| format!("no {} release with a package yet", ch.label))?;
+    Ok(Newest { release, held: listing.refused.map(|r| Held { since: listing.fetched, reason: r.to_string() }) })
 }
 
 /// The release of the installed channel before the installed one, if GitHub still lists it.
 #[tauri::command]
 async fn previous_release(app: tauri::State<'_, App>, id: String) -> Res<Option<releases::Release>> {
     let Some(rec) = app.state.lock().unwrap().mods.get(&id).cloned() else { return Ok(None) };
-    let (ch, list) = channel_releases(&app, &id, Some(rec.channel)).await?;
-    Ok(releases::before(&ch, &list, &rec.tag))
+    let (ch, listing) = channel_releases(&app, &id, Some(rec.channel)).await?;
+    Ok(releases::before(&ch, &listing.releases, &rec.tag))
 }
 
 #[tauri::command]
@@ -193,10 +212,10 @@ async fn install_mod(
     let channel = status::channel_for(&game, &app.state.lock().unwrap());
     // A tag is an older release of the same channel (going back); none is the newest.
     let release = match tag {
-        None => latest(app.clone(), id.clone(), Some(channel.clone())).await?,
+        None => latest(app.clone(), id.clone(), Some(channel.clone())).await?.release,
         Some(tag) => {
-            let (ch, list) = channel_releases(&app, &id, Some(channel.clone())).await?;
-            releases::candidates(&ch, &list)
+            let (ch, listing) = channel_releases(&app, &id, Some(channel.clone())).await?;
+            releases::candidates(&ch, &listing.releases)
                 .into_iter()
                 .find(|r| r.tag == tag)
                 .ok_or_else(|| format!("{tag} is not a {} release on GitHub (any more)", ch.label))?
@@ -250,9 +269,8 @@ async fn release_lists(
 ) -> Res<Vec<(egl_core::catalog::Channel, Vec<releases::GhRelease>)>> {
     let mut out = Vec::new();
     for ch in &game.module.channels {
-        let text = install::fetch_text(&app.http, &releases::api_url(&ch.repo)).await.map_err(|e| e.to_string())?;
-        let list = serde_json::from_str(&text).map_err(|e| format!("GitHub answered oddly: {e}"))?;
-        out.push((ch.clone(), list));
+        let listing = app.feed.list(&app.http, &ch.repo).await.map_err(|e| e.to_string())?;
+        out.push((ch.clone(), listing.releases));
     }
     Ok(out)
 }
@@ -1225,6 +1243,7 @@ fn main() {
             catalog_source: Mutex::new("built in".into()),
             state: Mutex::new(state),
             http: http.clone(),
+            feed: feed::Feed::new(data.join("release-lists")),
             busy: Mutex::new(Vec::new()),
         })
         .setup(move |app| {
