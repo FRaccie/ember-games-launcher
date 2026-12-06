@@ -104,35 +104,52 @@ async fn channel_releases(
     id: &str,
     channel: Option<String>,
 ) -> Res<(egl_core::catalog::Channel, feed::Listing)> {
-    let game = app.game(id)?;
-    let channel = channel.unwrap_or_else(|| status::channel_for(&game, &app.state.lock().unwrap()));
-    let ch = game.module.channel(&channel).ok_or("unknown channel")?.clone();
+    let ch = channel_of(app, id, channel)?;
     let listing = app.feed.list(&app.http, &ch.repo).await.map_err(|e| e.to_string())?;
     Ok((ch, listing))
+}
+
+/// The game's channel by id, or the one it is set to.
+fn channel_of(app: &App, id: &str, channel: Option<String>) -> Res<egl_core::catalog::Channel> {
+    let game = app.game(id)?;
+    let channel = channel.unwrap_or_else(|| status::channel_for(&game, &app.state.lock().unwrap()));
+    Ok(game.module.channel(&channel).ok_or("unknown channel")?.clone())
+}
+
+/// The newest release of the channel that has a package.
+fn newest(ch: &egl_core::catalog::Channel, listing: &feed::Listing) -> Res<releases::Release> {
+    releases::pick(ch, &listing.releases).ok_or_else(|| format!("no {} release with a package yet", ch.label))
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Newest {
-    release: releases::Release,
-    /// Set when GitHub refused a newer look and the release comes from the list the launcher kept.
+    /// None when GitHub refused and the launcher has no list of this repository kept.
+    release: Option<releases::Release>,
+    /// Set when GitHub's hourly limit for this connection is used up.
     held: Option<Held>,
 }
 
 #[derive(Serialize)]
 struct Held {
-    /// When the kept list was fetched (unix seconds).
-    since: u64,
-    /// GitHub's refusal, in words.
-    reason: String,
+    /// When the kept list that `release` comes from was fetched (unix seconds), if one was kept.
+    since: Option<u64>,
+    /// When GitHub takes calls again (unix seconds), when it said; the page looks again then.
+    until: Option<u64>,
 }
 
 #[tauri::command]
 async fn latest(app: tauri::State<'_, App>, id: String, channel: Option<String>) -> Res<Newest> {
-    let (ch, listing) = channel_releases(&app, &id, channel).await?;
-    let release =
-        releases::pick(&ch, &listing.releases).ok_or_else(|| format!("no {} release with a package yet", ch.label))?;
-    Ok(Newest { release, held: listing.refused.map(|r| Held { since: listing.fetched, reason: r.to_string() }) })
+    let ch = channel_of(&app, &id, channel)?;
+    let listing = match app.feed.list(&app.http, &ch.repo).await {
+        Ok(listing) => listing,
+        Err(feed::FeedError::Limit(r)) => {
+            return Ok(Newest { release: None, held: Some(Held { since: None, until: r.until }) })
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let held = listing.refused.as_ref().map(|r| Held { since: Some(listing.fetched), until: r.until });
+    Ok(Newest { release: Some(newest(&ch, &listing)?), held })
 }
 
 /// The release of the installed channel before the installed one, if GitHub still lists it.
@@ -212,7 +229,10 @@ async fn install_mod(
     let channel = status::channel_for(&game, &app.state.lock().unwrap());
     // A tag is an older release of the same channel (going back); none is the newest.
     let release = match tag {
-        None => latest(app.clone(), id.clone(), Some(channel.clone())).await?.release,
+        None => {
+            let (ch, listing) = channel_releases(&app, &id, Some(channel.clone())).await?;
+            newest(&ch, &listing)?
+        }
         Some(tag) => {
             let (ch, listing) = channel_releases(&app, &id, Some(channel.clone())).await?;
             releases::candidates(&ch, &listing.releases)
