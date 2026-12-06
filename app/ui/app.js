@@ -149,9 +149,10 @@ async function refresh() {
 
 const recheck = {};      // id -> timer that looks again when GitHub's limit opens
 
-async function checkLatest(id) {
+// again: ask GitHub even when the list the launcher kept is less than an hour old (Scan again).
+async function checkLatest(id, again = false) {
   clearTimeout(recheck[id]);
-  try { latest[id] = await invoke("latest", { id }); }
+  try { latest[id] = await invoke("latest", { id, again }); }
   catch (e) { latest[id] = { error: errText(e) }; }
   const h = latest[id].held;
   // A minute at least, in case the clock is behind GitHub's; ten when GitHub gave no time.
@@ -159,8 +160,8 @@ async function checkLatest(id) {
   if (ov) { renderList(); renderDetail(); }
 }
 
-function checkAll() {
-  ov.games.forEach((g) => checkLatest(g.id));
+function checkAll(again = false) {
+  ov.games.forEach((g) => checkLatest(g.id, again));
 }
 
 // A game the launcher has no artwork for keeps a text tile (and a plain hero).
@@ -783,7 +784,7 @@ document.addEventListener("click", async (ev) => {
   if (d.uninstall) return uninstall(d.uninstall);
   if (d.uninstallYes) { closeDialog(); const was = ov.games.find((g) => g.id === d.uninstallYes); try { await invoke("uninstall_mod", { id: d.uninstallYes }); toast(was && was.installed && was.installed.adopted ? "The launcher no longer manages it." : "Uninstalled."); } catch (e) { toast(errText(e)); } return refresh(); }
   if (d.doDialog === "find") { closeDialog(); return findFolder(sel); }
-  if (t.id === "rescan") { await refresh(); checkAll(); return toast("Scanned again."); }
+  if (t.id === "rescan") { await refresh(); checkAll(true); return toast("Scanned again."); }
   if (t.id === "bundle-all") return bundle([]);
   if (t.id === "open-logs") return invoke("open_folder", { kind: "logs" });
   switch (d.do) {

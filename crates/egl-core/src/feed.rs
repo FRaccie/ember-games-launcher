@@ -3,7 +3,8 @@
 //! The launcher reads GitHub's API without signing in, and every program on a
 //! connection shares that address's limit of 60 calls an hour (a 304 to an ETag
 //! counts too when not signed in). So:
-//! - a list fetched less than `FRESH_SECS` ago answers without asking;
+//! - a list fetched less than `FRESH_SECS` ago answers without asking (opening the window again from
+//!   the tray, a restart, the catalog's update), unless the player asks for a new look (Scan again);
 //! - lists are kept in the launcher's data folder, so a restart starts from them;
 //! - when GitHub refuses because the limit is used up, the kept list answers,
 //!   marked with when it was fetched.
@@ -17,8 +18,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// A start checks every game; a list this young is not asked for again.
-pub const FRESH_SECS: u64 = 15 * 60;
+/// Every start and every opening of the window checks every game; a list this young is not asked for again.
+pub const FRESH_SECS: u64 = 60 * 60;
 
 /// A repository's releases, newest first as GitHub lists them.
 #[derive(Debug, Clone)]
@@ -87,16 +88,17 @@ impl Feed {
         Feed { dir, repos: Mutex::new(HashMap::new()) }
     }
 
-    pub async fn list(&self, http: &reqwest::Client, repo: &str) -> Result<Listing, FeedError> {
+    /// `again`: ask GitHub even when the kept list is fresh (the player asked for a new look).
+    pub async fn list(&self, http: &reqwest::Client, repo: &str, again: bool) -> Result<Listing, FeedError> {
         let url = releases::api_url(repo);
         if !releases::allowed_url(&url) {
             return Err(InstallError::Host(url).into());
         }
-        self.list_at(http, repo, &url).await
+        self.list_at(http, repo, &url, again).await
     }
 
     /// `list` without the host check, so tests can serve the list locally.
-    async fn list_at(&self, http: &reqwest::Client, repo: &str, url: &str) -> Result<Listing, FeedError> {
+    async fn list_at(&self, http: &reqwest::Client, repo: &str, url: &str, again: bool) -> Result<Listing, FeedError> {
         // Two looks at one repository at once (a start checks every game while the catalog updates) make one call.
         let turn = self.repos.lock().unwrap().entry(repo.to_string()).or_default().clone();
         let _turn = turn.lock().await;
@@ -107,7 +109,7 @@ impl Feed {
         // A list dated ahead of the clock (the clock was moved back) is not fresh.
         let fresh = |k: &Kept| k.fetched <= now && now - k.fetched < FRESH_SECS;
         let kept = match kept {
-            Some(k) if fresh(&k) => return Ok(k.listing(None)),
+            Some(k) if !again && fresh(&k) => return Ok(k.listing(None)),
             other => other,
         };
         let body = match ask(http, url).await? {
@@ -199,25 +201,28 @@ mod tests {
         let tag = |l: &Listing| l.releases[0].tag_name.clone();
 
         let feed = Feed::new(t.path().to_path_buf());
-        let first = feed.list_at(&http, "o/r", &url).await.unwrap();
+        let first = feed.list_at(&http, "o/r", &url, false).await.unwrap();
         assert_eq!((tag(&first), first.refused.clone()), ("v1.0.0-beta.16".into(), None));
         // Fresh: answered without asking, also by a new start that finds the kept list.
-        feed.list_at(&http, "o/r", &url).await.unwrap();
-        Feed::new(t.path().to_path_buf()).list_at(&http, "o/r", &url).await.unwrap();
+        feed.list_at(&http, "o/r", &url, false).await.unwrap();
+        Feed::new(t.path().to_path_buf()).list_at(&http, "o/r", &url, false).await.unwrap();
         assert_eq!(gh.calls.load(SeqCst), 1);
+        // Scan again: asked for although fresh.
+        feed.list_at(&http, "o/r", &url, true).await.unwrap();
+        assert_eq!(gh.calls.load(SeqCst), 2);
 
         // Older: asked for again. So is one dated ahead of the clock.
         date(t.path(), 0);
-        let again = feed.list_at(&http, "o/r", &url).await.unwrap();
-        assert_eq!((again.refused.is_none(), again.fetched > 0, gh.calls.load(SeqCst)), (true, true, 2));
+        let again = feed.list_at(&http, "o/r", &url, false).await.unwrap();
+        assert_eq!((again.refused.is_none(), again.fetched > 0, gh.calls.load(SeqCst)), (true, true, 3));
         date(t.path(), install::now() + 86_400);
-        feed.list_at(&http, "o/r", &url).await.unwrap();
-        assert_eq!(gh.calls.load(SeqCst), 3);
+        feed.list_at(&http, "o/r", &url, false).await.unwrap();
+        assert_eq!(gh.calls.load(SeqCst), 4);
 
         // Limit used up: the kept list answers, marked, with GitHub's reset time.
         gh.limited.store(true, SeqCst);
         date(t.path(), 0);
-        let kept = feed.list_at(&http, "o/r", &url).await.unwrap();
+        let kept = feed.list_at(&http, "o/r", &url, false).await.unwrap();
         assert_eq!(
             (tag(&kept), kept.refused, kept.fetched),
             ("v1.0.0-beta.16".into(), Some(Refused { until: Some(4102444800) }), 0)
@@ -225,7 +230,7 @@ mod tests {
 
         // With nothing kept, the refusal is the answer, in words.
         let empty = tempfile::tempdir().unwrap();
-        let e = Feed::new(empty.path().to_path_buf()).list_at(&http, "o/r", &url).await.unwrap_err();
+        let e = Feed::new(empty.path().to_path_buf()).list_at(&http, "o/r", &url, false).await.unwrap_err();
         assert!(matches!(e, FeedError::Limit(_)));
         assert!(
             e.to_string().starts_with("GitHub's hourly limit of release checks for this connection is used up"),
@@ -240,9 +245,9 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (feed, http) = (Feed::new(t.path().to_path_buf()), install::client());
         let (a, b, c) = tokio::join!(
-            feed.list_at(&http, "o/r", &url),
-            feed.list_at(&http, "o/r", &url),
-            feed.list_at(&http, "o/r", &url)
+            feed.list_at(&http, "o/r", &url, false),
+            feed.list_at(&http, "o/r", &url, false),
+            feed.list_at(&http, "o/r", &url, false)
         );
         assert!(a.is_ok() && b.is_ok() && c.is_ok());
         assert_eq!(gh.calls.load(SeqCst), 1);

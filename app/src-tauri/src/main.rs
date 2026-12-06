@@ -105,7 +105,7 @@ async fn channel_releases(
     channel: Option<String>,
 ) -> Res<(egl_core::catalog::Channel, feed::Listing)> {
     let ch = channel_of(app, id, channel)?;
-    let listing = app.feed.list(&app.http, &ch.repo).await.map_err(|e| e.to_string())?;
+    let listing = app.feed.list(&app.http, &ch.repo, false).await.map_err(|e| e.to_string())?;
     Ok((ch, listing))
 }
 
@@ -139,9 +139,9 @@ struct Held {
 }
 
 #[tauri::command]
-async fn latest(app: tauri::State<'_, App>, id: String, channel: Option<String>) -> Res<Newest> {
+async fn latest(app: tauri::State<'_, App>, id: String, channel: Option<String>, again: Option<bool>) -> Res<Newest> {
     let ch = channel_of(&app, &id, channel)?;
-    let listing = match app.feed.list(&app.http, &ch.repo).await {
+    let listing = match app.feed.list(&app.http, &ch.repo, again.unwrap_or(false)).await {
         Ok(listing) => listing,
         Err(feed::FeedError::Limit(r)) => {
             return Ok(Newest { release: None, held: Some(Held { since: None, until: r.until }) })
@@ -289,7 +289,7 @@ async fn release_lists(
 ) -> Res<Vec<(egl_core::catalog::Channel, Vec<releases::GhRelease>)>> {
     let mut out = Vec::new();
     for ch in &game.module.channels {
-        let listing = app.feed.list(&app.http, &ch.repo).await.map_err(|e| e.to_string())?;
+        let listing = app.feed.list(&app.http, &ch.repo, false).await.map_err(|e| e.to_string())?;
         out.push((ch.clone(), listing.releases));
     }
     Ok(out)
