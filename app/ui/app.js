@@ -9,7 +9,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 let ov = null;          // overview from Rust
 let sel = null;         // selected game id
-const latest = {};      // id -> { release, held } | { error }
+const latest = {};      // id -> { release, held } | { error }; release is null when held and nothing was kept
 let installing = null;  // id being installed
 
 function toast(text) {
@@ -70,12 +70,13 @@ function renderList() {
   }).join("");
 }
 
-// GitHub refused a newer look: the newest release shown is from the list the launcher kept.
-function heldNote(l) {
-  if (!l.held) return "";
-  const at = new Date(l.held.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return ` (as of ${at}: ${l.held.reason})`;
-}
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+// GitHub's hourly limit of release checks for this connection is used up (checkLatest looks again when it opens).
+const limitText = (h) => (h.until ? `GitHub limit until ${clock(h.until)}` : "GitHub limit, checking again later");
+
+// The newest release shown comes from the list the launcher kept.
+const heldNote = (h) => (h ? ` · checked ${clock(h.since)}, ${limitText(h)}` : "");
 
 function row(k, v, action, data) {
   const btn = action ? `<button class="link" ${data}>${esc(action)}</button>` : "";
@@ -91,7 +92,9 @@ function renderDetail() {
   rows.push(row("Game folder", g.game ? g.game.dir : "Not found in any Steam library", g.game ? "Change" : "Pick folder", 'data-do="find"'));
   if (g.versionLabel) rows.push(row("Version found", g.versionLabel + " (app " + g.game.appid + ")"));
   const have = g.installed ? g.installed.tag : "Not installed";
-  const avail = l ? (l.release ? l.release.tag + heldNote(l) : "Could not check: " + l.error) : "Checking…";
+  const avail = !l ? "Checking…"
+    : l.release ? l.release.tag + heldNote(l.held)
+    : "Could not check: " + (l.held ? limitText(l.held) : l.error);
   rows.push(row("Mod version", g.installed ? `${have} installed · newest ${avail}` : `${have} · newest ${avail}`, l && l.release ? "What changed" : "", 'data-do="notes"'));
   rows.push(row("Channel", channelLabel(g), g.channels.length > 1 ? "‹ " + channelLabel(g) + " ›" : "", 'data-do="channel"'));
   if (g.installed) rows.push(row("Mod folder", g.installed.dir + (g.installed.adopted ? " (taken over)" : ""), "Open", 'data-folder="mod"'));
@@ -144,9 +147,15 @@ async function refresh() {
   renderSettings();
 }
 
+const recheck = {};      // id -> timer that looks again when GitHub's limit opens
+
 async function checkLatest(id) {
+  clearTimeout(recheck[id]);
   try { latest[id] = await invoke("latest", { id }); }
   catch (e) { latest[id] = { error: errText(e) }; }
+  const h = latest[id].held;
+  // A minute at least, in case the clock is behind GitHub's; ten when GitHub gave no time.
+  if (h) recheck[id] = setTimeout(() => checkLatest(id), (h.until ? Math.max(h.until * 1000 - Date.now(), 60_000) : 600_000) + 5_000);
   if (ov) { renderList(); renderDetail(); }
 }
 
