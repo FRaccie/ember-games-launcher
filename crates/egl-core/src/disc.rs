@@ -754,16 +754,11 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
         Some(t) => releases::candidates(&ch, &listing.releases).into_iter().find(|r| &r.tag == t),
     }
     .ok_or_else(|| BuildError::Other(format!("no {} release with a package yet", ch.label)))?;
-    let tools_re = Regex::new(&disc.build.tools).map_err(|e| BuildError::Other(e.to_string()))?;
-    let tools_rel = listing
-        .releases
-        .iter()
-        .find(|r| r.tag_name == release.tag)
-        .and_then(|r| {
-            let a = r.assets.iter().find(|a| tools_re.is_match(&a.name))?;
-            let ch2 = crate::catalog::Channel { asset: format!("^{}$", regex::escape(&a.name)), ..ch.clone() };
-            releases::candidates(&ch2, std::slice::from_ref(r)).into_iter().next()
-        })
+    let tools_list = match &disc.build.tools_repo {
+        Some(repo) => s.feed.list(s.http, repo, false).await.map_err(|e| BuildError::Other(e.to_string()))?.releases,
+        None => listing.releases,
+    };
+    let tools_rel = tools_release(&ch, &disc.build.tools, &release.tag, &tools_list)
         .ok_or_else(|| BuildError::Other(format!("release {} has no build tools", release.tag)))?;
 
     say(1, STEPS[1], release.asset.clone(), 0.0);
@@ -852,10 +847,71 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
     })
 }
 
+/// The build tools asset (`pattern`) of the release tagged `tag` in `list`: the channel's own
+/// release, or the release of the same tag in the repo the catalog names for the tools.
+fn tools_release(
+    ch: &crate::catalog::Channel,
+    pattern: &str,
+    tag: &str,
+    list: &[releases::GhRelease],
+) -> Option<releases::Release> {
+    let re = Regex::new(pattern).ok()?;
+    let r = list.iter().find(|r| r.tag_name == tag)?;
+    let a = r.assets.iter().find(|a| re.is_match(&a.name))?;
+    let only = crate::catalog::Channel { asset: format!("^{}$", regex::escape(&a.name)), ..ch.clone() };
+    releases::candidates(&only, std::slice::from_ref(r)).into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::Catalog;
+
+    fn gh(tag: &str, assets: &[&str]) -> releases::GhRelease {
+        releases::GhRelease {
+            tag_name: tag.into(),
+            name: None,
+            draft: false,
+            prerelease: true,
+            published_at: Some("2026-12-01T00:00:00Z".into()),
+            body: None,
+            html_url: String::new(),
+            assets: assets
+                .iter()
+                .map(|n| releases::GhAsset {
+                    name: n.to_string(),
+                    size: 1,
+                    browser_download_url: format!("https://github.com/o/r/releases/download/{tag}/{n}"),
+                    digest: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn finds_the_package_and_build_tools_of_a_release() {
+        let g = tvc();
+        let ch = &g.module.channels[0];
+        let tools = &g.disc.as_ref().unwrap().build.tools;
+        let tag = "v0.1.0-beta.1";
+        let names = ["TvC_Ember_0.1.0-beta.1_package.zip", "TvC_Ember_0.1.0-beta.1_tools.zip", "SHA256SUMS"];
+        let list = [gh("v0.1.0-beta.2", &["TvC_Ember_0.1.0-beta.2_package.zip"]), gh(tag, &names)];
+
+        let pkg = releases::candidates(ch, &list);
+        assert_eq!(pkg.len(), 2);
+        let pkg = pkg.into_iter().find(|r| r.tag == tag).unwrap();
+        assert_eq!(pkg.asset, names[0]);
+        assert!(pkg.checksum_url.as_deref().unwrap().ends_with("/SHA256SUMS"));
+
+        let t = tools_release(ch, tools, tag, &list).unwrap();
+        assert_eq!((t.tag.as_str(), t.asset.as_str()), (tag, names[1]));
+        assert!(t.checksum_url.as_deref().unwrap().ends_with("/SHA256SUMS"));
+        // Only the release of the same tag counts, in whichever repo's list it is given.
+        assert!(tools_release(ch, tools, "v0.1.0-beta.2", &list).is_none());
+        let tools_repo = [gh(tag, &["TvC_Ember_0.1.0-beta.1_tools.zip"])];
+        assert_eq!(tools_release(ch, tools, tag, &tools_repo).unwrap().asset, names[1]);
+        assert!(tools_release(ch, tools, "v0.0.9", &tools_repo).is_none());
+    }
 
     fn tvc() -> Game {
         Catalog::bundled().game("tvc").unwrap().clone()

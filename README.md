@@ -36,7 +36,8 @@ channels (repo, tag and asset patterns) and its log folders. The app reads the c
 then the last copy it fetched, then the one built in. While the repo is private the built-in copy is used.
 
 Adding a mod or a channel is a catalog change, not a code change. To try a catalog edit before publishing it,
-start the app with `EMBER_GAMES_CATALOG=<file>`.
+start the app with `EMBER_GAMES_CATALOG=<file>`; to try another release repo for a channel,
+`EMBER_GAMES_REPO=<game>[/<channel>]=<owner>/<repo>` (see the TvC section).
 
 ## Copies installed without the launcher
 
@@ -101,12 +102,22 @@ arguments and environment, and where installs of the plain game are.
 - **Uninstall** copies the save (`nand`, `nand_online`) and `tvc.ini` to `<data>/saves/<id>/<time>` first.
 - Windows only for now. Add to Steam and Check files are not offered for these games yet.
 
-A TvC Ember release has two assets, neither with anything of the game:
+A TvC Ember release (tag `v<version>`, e.g. `v0.1.0-beta.1`) has three assets, none with anything of the game:
 
 | Asset | Holds |
 |---|---|
-| `tvc-ember-<version>.zip` | `setup/tvcs-setup.exe` (TvC Stars' installer stub with the command line, no payload), `source/` (the TvC-Ember-Netplay tree to compile, with `third_party/`), `ember/` (`tvc_ember.dll`, `assets/`, `tvc-net.exe`), optional `build.json` (`{"cmake": ["-DNAME=value"]}`, the build options every player's build uses) |
-| `tvc-build-tools-<version>.zip` | `toolchain/` (llvm-mingw, CMake, Ninja, Python) and `dolphin/` (DolphinTool), as TvC Stars' installer bundles them |
+| `TvC_Ember_<version>_package.zip` | `setup/tvcs-setup.exe` (TvC Stars' installer stub with the command line, no payload), `source/` (the TvC-Ember-Netplay tree to compile, with `third_party/`), `ember/` (`tvc_ember.dll`, `assets/`, `tvc-net.exe`), optional `build.json` (`{"cmake": ["-DNAME=value"]}`, the build options every player's build uses); `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` and `RELEASE_NOTES.md` at the root, which the launcher ignores |
+| `TvC_Ember_<version>_tools.zip` | `toolchain/` (llvm-mingw, CMake, Ninja, Python), `dolphin/` (DolphinTool), as TvC Stars' installer bundles them, and `TOOLS_NOTICES.txt` |
+| `SHA256SUMS` | `<sha256>  <asset>` lines for both zips, checked as well as GitHub's own digest |
+
+The catalog's channel `asset` and `disc.build.tools` patterns pick the two zips. The release host is the channel's
+`repo` (owner/name): to move TvC Ember to its public repo, edit `repo` in `catalog/catalog.json` on `main`. The
+launcher fetches the catalog live, so no launcher release is needed; launchers from before `discGames` ignore the
+entry. When the build tools are published in another repo, `disc.build.toolsRepo` names it: its release with the same
+tag holds them. To try a repo before the catalog names it, start the launcher (or `egl-check`) with
+`EMBER_GAMES_REPO=<game>[/<channel>]=<owner>/<repo>`, several separated by `;`, e.g.
+`EMBER_GAMES_REPO=tvc=FRaccie/TvC-Ember-Netplay-Releases`. It applies to whichever catalog is read (built in, fetched
+or `EMBER_GAMES_CATALOG`); a bad entry is logged and left out.
 
 `egl-check disc <game> [path]` shows what the launcher reads from a disc or install; `egl-check disc-setup <game>
 disc|install|kept [path]` runs the whole setup without the window. For tests, `EMBER_GAMES_DATA=<folder>` moves the

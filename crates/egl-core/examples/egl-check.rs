@@ -9,14 +9,14 @@
 //!                        (writes into the launcher's data folder: use EMBER_GAMES_DATA for tests)
 //!   egl-check identify <game> <dir> [cache]
 //!                        which release a copy is (GitHub, range requests) and how its files compare
-//! Nothing is written or installed, apart from what unpack and disc-setup say.
+//! Nothing is written or installed, apart from what unpack and disc-setup say. EMBER_GAMES_REPO applies.
 
 use egl_core::catalog::Catalog;
 use egl_core::{disc, existing, install, logs, releases, status, steam};
 
 #[tokio::main]
 async fn main() {
-    let catalog = Catalog::bundled();
+    let catalog = Catalog::bundled().with_env_repos();
     match std::env::args().nth(1).as_deref() {
         Some("releases") => {
             let http = install::client();

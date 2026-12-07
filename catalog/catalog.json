@@ -259,7 +259,7 @@
           "installer": "setup/tvcs-setup.exe",
           "source": "source",
           "overlay": "ember",
-          "tools": "^tvc-build-tools-[0-9][0-9a-z.-]*\\.zip$",
+          "tools": "^TvC_Ember_[0-9][0-9A-Za-z.-]*_tools\\.zip$",
           "game": "TvC_Stars",
           "dataDirs": [
             "game",
@@ -293,11 +293,11 @@
         "channels": [
           {
             "id": "nightly",
-            "label": "Nightly",
+            "label": "Beta",
             "repo": "FRaccie/TvC-Ember-Netplay",
             "prerelease": true,
             "tag": "^v\\d+\\.\\d+\\.\\d+(-[0-9a-z.]+)?$",
-            "asset": "^tvc-ember-[0-9][0-9a-z.-]*\\.zip$"
+            "asset": "^TvC_Ember_[0-9][0-9A-Za-z.-]*_package\\.zip$"
           }
         ],
         "logs": [

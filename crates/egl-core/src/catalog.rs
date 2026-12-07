@@ -112,6 +112,10 @@ pub struct DiscBuild {
     pub overlay: String,
     /// The toolchain: an asset of the same release (pattern), kept by its checksum between releases.
     pub tools: String,
+    /// owner/name of the repo that publishes the toolchain, when not the channel's: its release with
+    /// the same tag holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_repo: Option<String>,
     /// The game folder the installer makes inside the mod folder.
     pub game: String,
     /// Folders in the game folder that hold the disc data and the save (<folder>/DATA,
@@ -263,6 +267,15 @@ pub enum CatalogError {
     Invalid(String),
 }
 
+/// Names other repos for channels while testing a release host (`Catalog::override_repos`).
+pub const REPO_ENV: &str = "EMBER_GAMES_REPO";
+
+/// A plain GitHub owner/name.
+fn repo_ok(repo: &str) -> bool {
+    repo.split('/').count() == 2
+        && repo.split('/').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+}
+
 fn safe_relative(p: &str) -> bool {
     !p.is_empty()
         && !p.starts_with(['/', '\\'])
@@ -294,6 +307,9 @@ fn check_disc(d: &Disc) -> Result<(), String> {
         return Err("unsafe disc build paths".into());
     }
     Regex::new(&b.tools).map_err(|e| format!("bad tools pattern: {e}"))?;
+    if let Some(r) = b.tools_repo.as_deref().filter(|r| !repo_ok(r)) {
+        return Err(format!("bad tools repo '{r}'"));
+    }
     let env_name = |k: &String| {
         k.len() > 4
             && k.starts_with("TVC_")
@@ -378,12 +394,7 @@ impl Catalog {
                 return bad(format!("{}: no channel", g.id));
             }
             for ch in &m.channels {
-                let repo_ok = ch.repo.split('/').count() == 2
-                    && ch
-                        .repo
-                        .split('/')
-                        .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)));
-                if !repo_ok {
+                if !repo_ok(&ch.repo) {
                     return bad(format!("{}: bad repo '{}'", g.id, ch.repo));
                 }
                 for re in [&ch.tag, &ch.asset] {
@@ -398,6 +409,50 @@ impl Catalog {
 
     pub fn bundled() -> Catalog {
         Catalog::parse(BUNDLED).expect("bundled catalog is checked by tests")
+    }
+
+    /// Points channels at other repos, to try a release host before the catalog names it:
+    /// `<game>[/<channel>]=<owner>/<repo>`, several separated by `;` (EMBER_GAMES_REPO). Without a
+    /// channel every channel of the game moves. Returns the entries left out, with why.
+    pub fn override_repos(&mut self, spec: &str) -> Vec<String> {
+        let mut skipped = Vec::new();
+        for entry in spec.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+            let Some((target, repo)) = entry.split_once('=').map(|(t, r)| (t.trim(), r.trim())) else {
+                skipped.push(format!("'{entry}': not <game>[/<channel>]=<owner>/<repo>"));
+                continue;
+            };
+            if !repo_ok(repo) {
+                skipped.push(format!("'{entry}': bad repo '{repo}'"));
+                continue;
+            }
+            let (game, channel) = match target.split_once('/') {
+                Some((g, c)) => (g, Some(c)),
+                None => (target, None),
+            };
+            let Some(g) = self.games.iter_mut().find(|g| g.id == game) else {
+                skipped.push(format!("'{entry}': no game '{game}'"));
+                continue;
+            };
+            let mut moved = 0;
+            for ch in g.module.channels.iter_mut().filter(|c| channel.is_none_or(|id| c.id == id)) {
+                ch.repo = repo.to_string();
+                moved += 1;
+            }
+            if moved == 0 {
+                skipped.push(format!("'{entry}': {game} has no channel '{}'", channel.unwrap_or_default()));
+            }
+        }
+        skipped
+    }
+
+    /// The catalog with EMBER_GAMES_REPO applied (see `override_repos`); bad entries are logged and left out.
+    pub fn with_env_repos(mut self) -> Catalog {
+        if let Some(spec) = std::env::var_os(REPO_ENV) {
+            for m in self.override_repos(&spec.to_string_lossy()) {
+                eprintln!("{REPO_ENV} {m}; left out");
+            }
+        }
+        self
     }
 
     pub fn game(&self, id: &str) -> Option<&Game> {
@@ -471,6 +526,9 @@ mod tests {
         assert!(bad(&|d| d.ids = vec!["stkp08".into()]));
         assert!(bad(&|d| d.platform = "ps2".into()));
         assert!(bad(&|d| d.build.tools = "(".into()));
+        assert!(bad(&|d| d.build.tools_repo = Some("FRaccie/../x".into())));
+        assert!(bad(&|d| d.build.tools_repo = Some("FRaccie".into())));
+        assert!(!bad(&|d| d.build.tools_repo = Some("Ember-Netplay-Org/TvC-Ember-Tools".into())));
         assert!(bad(&|d| d.build.args = vec!["\"x\" & calc".into()]));
         assert!(bad(&|d| {
             d.build.env.insert("PATH".into(), "x".into());
@@ -502,6 +560,17 @@ mod tests {
         );
         check("sfv", "stable", "v0.1.0", "sfv-ember-0.1.0.zip");
         check("sfv", "beta", "v0.1.0-beta.10", "sfv-ember-0.1.0-beta.10.zip");
+        check("tvc", "nightly", "v0.1.0-beta.1", "TvC_Ember_0.1.0-beta.1_package.zip");
+        check("tvc", "nightly", "v0.1.0", "TvC_Ember_0.1.0_package.zip");
+
+        let tvc = c.game("tvc").unwrap();
+        let tools = Regex::new(&tvc.disc.as_ref().unwrap().build.tools).unwrap();
+        assert!(tools.is_match("TvC_Ember_0.1.0-beta.1_tools.zip"));
+        let package = Regex::new(&tvc.module.channels[0].asset).unwrap();
+        for other in ["TvC_Ember_0.1.0-beta.1_tools.zip", "SHA256SUMS", "TvC_Ember_0.1.0_package.zip.sha256"] {
+            assert!(!package.is_match(other), "{other}");
+        }
+        assert!(!tools.is_match("TvC_Ember_0.1.0-beta.1_package.zip") && !tools.is_match("SHA256SUMS"));
 
         let nightly = c.game("usf4").unwrap().module.channel("nightly").unwrap();
         for not_a_build in ["steamdeck", "voice-packs"] {
@@ -510,6 +579,46 @@ mod tests {
         let stable = c.game("usf4").unwrap().module.channel("stable").unwrap();
         assert!(!Regex::new(&stable.asset).unwrap().is_match("upgrade-sf4-ember-netplay-1.6.0-to-1.6.1.zip"));
         assert!(!Regex::new(&stable.asset).unwrap().is_match("sf4-ember-netplay-1.6.1.zip.sha256"));
+    }
+
+    #[test]
+    fn repo_overrides_move_channels_and_skip_bad_entries() {
+        let repos = |c: &Catalog, g: &str| -> Vec<String> {
+            c.game(g).unwrap().module.channels.iter().map(|ch| ch.repo.clone()).collect()
+        };
+        let base = Catalog::bundled();
+
+        let mut c = base.clone();
+        assert!(c.override_repos("tvc=FRaccie/TvC-Ember-Netplay-Releases").is_empty());
+        assert_eq!(repos(&c, "tvc"), ["FRaccie/TvC-Ember-Netplay-Releases"]);
+        assert_eq!(repos(&c, "usf4"), repos(&base, "usf4"));
+
+        // A channel alone, several entries, spaces and empty entries.
+        let mut c = base.clone();
+        assert!(c.override_repos(" usf4/nightly = o/n ; ;sfv=Ember-Netplay-Org/sfv.ember_1;").is_empty());
+        let usf4 = c.game("usf4").unwrap();
+        assert_eq!(usf4.module.channel("nightly").unwrap().repo, "o/n");
+        assert_eq!(
+            usf4.module.channel("stable").unwrap(),
+            base.game("usf4").unwrap().module.channel("stable").unwrap()
+        );
+        assert!(repos(&c, "sfv").iter().all(|r| r == "Ember-Netplay-Org/sfv.ember_1"));
+
+        // Every bad entry is left out and named; the good one still applies.
+        let mut c = base.clone();
+        let skipped = c.override_repos(
+            "tvc=a/b/c;tvc=;tvc=../x y;nope=o/r;tvc/stable=o/r;tvc;=o/r;tvc=https://github.com/o/r;sfv=o/r",
+        );
+        assert_eq!(skipped.len(), 8, "{skipped:?}");
+        assert!(skipped[3].contains("no game 'nope'") && skipped[4].contains("no channel 'stable'"), "{skipped:?}");
+        assert_eq!(repos(&c, "tvc"), repos(&base, "tvc"));
+        assert!(repos(&c, "sfv").iter().all(|r| r == "o/r"));
+
+        // What comes out still passes the catalog's checks.
+        assert_eq!(Catalog::parse(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        let mut c = base.clone();
+        assert!(c.override_repos("").is_empty());
+        assert_eq!(c, base);
     }
 
     #[test]

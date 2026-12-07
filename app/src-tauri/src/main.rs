@@ -1172,8 +1172,14 @@ fn open_release_page(app: tauri::State<App>, url: String) -> Res<()> {
 
 /// The newest catalog: the launcher repo's when it answers and parses, else
 /// the last one fetched, else the copy built in. EMBER_GAMES_CATALOG names a
-/// catalog file to use instead, to try a catalog change before publishing it.
+/// catalog file to use instead, to try a catalog change before publishing it. Whichever it is,
+/// EMBER_GAMES_REPO points channels at other repos (Catalog::override_repos).
 async fn load_catalog(http: &reqwest::Client, data: &Path) -> (Catalog, String) {
+    let (c, source) = newest_catalog(http, data).await;
+    (c.with_env_repos(), source)
+}
+
+async fn newest_catalog(http: &reqwest::Client, data: &Path) -> (Catalog, String) {
     if let Some(file) = std::env::var_os("EMBER_GAMES_CATALOG") {
         match std::fs::read_to_string(&file)
             .map_err(|e| e.to_string())
@@ -1389,7 +1395,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(App {
             data: data.clone(),
-            catalog: Mutex::new(Catalog::bundled()),
+            catalog: Mutex::new(Catalog::bundled().with_env_repos()),
             catalog_source: Mutex::new("built in".into()),
             state: Mutex::new(state),
             http: http.clone(),
