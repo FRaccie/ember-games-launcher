@@ -64,7 +64,8 @@ problems.
 ## Fix buttons
 
 A finding the launcher can change itself has a **Fix** button in the PC check dialog, and **Fix all** does every
-one of them. Each change is listed under "Changed by the launcher" with **Undo**. Code: `pccheck/fix.rs`.
+one of them except the Game Bar ones: a player may use Game Bar, so those say "turn it off if you don't use it or
+the game crashes" and are fixed one at a time. Each change is listed under "Changed by the launcher" with **Undo**. Code: `pccheck/fix.rs`.
 
 | Fix | What changes | Undo puts back |
 |---|---|---|

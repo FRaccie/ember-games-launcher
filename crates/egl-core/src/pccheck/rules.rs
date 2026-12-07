@@ -142,7 +142,7 @@ fn graphics(f: &Facts, o: &mut Out) {
         o.problem(
             "Background",
             "Xbox Game Bar records in the background.",
-            "Settings > Gaming > Captures > turn off \"Record what happened\": it records the game all the time.",
+            "It records the game all the time. Turn it off if you don't use it or the game crashes: Settings > Gaming > Captures > \"Record what happened\".",
         );
         if cfg!(windows) {
             o.act("gamebar-history-off");
@@ -151,7 +151,7 @@ fn graphics(f: &Facts, o: &mut Out) {
         o.check(
             "Background",
             "Xbox Game Bar capture is on.",
-            "If you never record with it: Settings > Gaming > Captures > turn it off.",
+            "Turn it off if you don't use it or the game crashes: Settings > Gaming > Captures.",
         );
         if cfg!(windows) {
             o.act("gamebar-capture-off");
