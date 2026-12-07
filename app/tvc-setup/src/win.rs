@@ -2,7 +2,6 @@
 //! versions, and starting a program that may ask for elevation. Other systems get stubs (the setup is Windows only;
 //! they only let the workspace build there).
 
-
 /// Signer details of a file whose Authenticode signature Windows trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signer {
@@ -66,8 +65,9 @@ mod imp {
         cb: u32,
         verify_as_of: [u32; 2],
         cert_count: u32,
-        certs: *mut ProviderCert,
+        certs: *mut c_void,
     }
+    /// The start of CRYPT_PROVIDER_CERT (only read through a pointer Windows gives).
     #[repr(C)]
     struct ProviderCert {
         cb: u32,
@@ -96,6 +96,7 @@ mod imp {
     extern "system" {
         fn WinVerifyTrust(hwnd: *mut c_void, action: *mut Guid, data: *mut c_void) -> i32;
         fn WTHelperProvDataFromStateData(state: *mut c_void) -> *mut c_void;
+        fn WTHelperGetProvCertFromChain(signer: *mut ProviderSigner, idx: u32) -> *mut ProviderCert;
         fn WTHelperGetProvSignerFromChain(
             data: *mut c_void,
             signer: u32,
@@ -181,9 +182,19 @@ mod imp {
                 if sg.is_null() || (*sg).cert_count == 0 || (*sg).certs.is_null() {
                     return Err("its signer cannot be read".into());
                 }
-                let certs = std::slice::from_raw_parts((*sg).certs, (*sg).cert_count as usize);
-                let leaf = certs[0].cert;
-                let root = certs[certs.len() - 1].cert;
+                // CRYPT_PROVIDER_CERT is longer than the two fields read here: Windows hands each one out.
+                let cert = |i: u32| {
+                    let c = WTHelperGetProvCertFromChain(sg, i);
+                    if c.is_null() {
+                        std::ptr::null()
+                    } else {
+                        (*c).cert
+                    }
+                };
+                let (leaf, root) = (cert(0), cert((*sg).cert_count - 1));
+                if leaf.is_null() || root.is_null() {
+                    return Err("its certificates cannot be read".into());
+                }
                 let org_oid = b"2.5.4.10\0";
                 Ok(Signer {
                     name: cert_name(leaf, CERT_NAME_SIMPLE_DISPLAY_TYPE, std::ptr::null()),
