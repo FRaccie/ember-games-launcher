@@ -46,8 +46,19 @@ function paint(html) {
   v.querySelectorAll("[data-w]").forEach((e) => (e.style.width = e.dataset.w + "%"));
 }
 
+// The thin bar along the bottom of the window while something runs: the build's overall fraction, or moving.
+function strip() {
+  const b = $("#busy");
+  const p = working && prog;
+  const frac = p ? (p.overall != null && p.overall >= 0 ? p.overall : p.fraction) : -1;
+  b.hidden = !(working || (job && job.running));
+  b.classList.toggle("indef", !(frac >= 0));
+  b.firstElementChild.style.width = frac >= 0 ? Math.min(100, Math.round(frac * 100)) + "%" : "";
+}
+
 function render() {
   document.body.classList.toggle("working", !!working);
+  strip();
   if (working) return paint(progressView());
   if (!ov.dir) return paint(installView());
   if (panel === "portable") return paint(portableView());
@@ -95,7 +106,7 @@ function setupView() {
     sub = `✓  ${esc(ov.keptData)}, from an earlier setup. No disc needed.`;
     subClass = "ok";
   } else if (c) {
-    value = `<div class="value" title="${esc(c.path)}">${esc(c.path)}</div>`;
+    value = `<div class="value">${esc(c.path)}</div>`;
     sub = `${ok ? "✓" : "✕"}  ${esc(c.text)}`;
     subClass = ok ? "ok" : "bad";
   }
@@ -109,7 +120,7 @@ function setupView() {
       `<div class="alt"><span class="small muted">Or:</span>
         <button class="btn ghost" data-act="pick-folder">Extracted disc (the folder with sys and files)…</button>
         <button class="btn ghost" data-act="pick-install">TvC Stars install (only read)…</button>${others.join("")}</div>`)}</div>`;
-  const where = `<div class="card">${slot("Folder", `<div class="value" title="${esc(ov.dir)}">${esc(ov.dir)}</div>`,
+  const where = `<div class="card">${slot("Folder", `<div class="value">${esc(ov.dir)}</div>`,
       "TvC Ember is built here from your disc. Nothing of the game is downloaded; the disc is checked before anything else.", "",
       `<button class="btn" data-act="open-folder">Open</button>`)}</div>`;
   return `${game}${where}${errorNote()}
@@ -153,7 +164,7 @@ function homeView() {
     if (updates.note) sub += " " + esc(updates.note);
   }
   const installed = `<div class="card">${slot("Installed",
-      `<div class="value" title="${esc(ov.dir)}">TvC Ember ${esc(g.tag.replace(/^v/, ""))}   ·   disc ${esc(g.disc || "")}   ·   ${esc(ov.dir)}</div>`,
+      `<div class="value">TvC Ember ${esc(g.tag.replace(/^v/, ""))}   ·   disc ${esc(g.disc || "")}   ·   ${esc(ov.dir)}</div>`,
       sub, subClass, `<button class="btn" data-act="open-folder">Open folder</button>`)}
       ${vcText ? `<div class="note"><p class="muted">${esc(vcText)}</p></div>` : ""}</div>`;
   const notes = u ? `<div class="card"><div class="label">What's new in ${esc(u.title || u.tag)}</div>
@@ -465,7 +476,7 @@ T.event.listen("portable", (e) => {
 
 T.event.listen("progress", (e) => {
   prog = e.payload;
-  if (working) paint(progressView());
+  if (working) { paint(progressView()); strip(); }
 });
 T.event.listen("vc", (e) => {
   vcText = e.payload[0] + (e.payload[1] ? " " + e.payload[1] : "");

@@ -730,8 +730,11 @@ fn main() {
         .setup(move |app| {
             let w = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("TvC Ember")
-                .inner_size(1000.0, 700.0)
-                .min_inner_size(900.0, 620.0)
+                // 640 high with the title bar fits a 1080p screen at 150 % scaling (about 690 px left above the
+                // taskbar); smaller windows scroll the page.
+                .inner_size(960.0, 640.0)
+                .min_inner_size(760.0, 480.0)
+                .center()
                 .data_directory(webview.clone())
                 .build();
             if let Err(e) = w {

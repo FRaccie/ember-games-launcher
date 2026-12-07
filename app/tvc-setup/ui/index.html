@@ -8,31 +8,26 @@
 </head>
 <body>
   <div id="app">
-    <!-- The hero, after TvC Stars' installer: two sides split by a slanted bolt, here in indigo with a lemon edge. -->
-    <header class="hero">
-      <svg class="split" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
+    <!-- The small top bar: the mark, the name, the version. TvC Stars' installer's slanted split (here indigo with a
+         lemon edge) is its background detail. -->
+    <header class="top">
+      <svg class="split" viewBox="0 0 1000 52" preserveAspectRatio="none" aria-hidden="true">
         <defs>
-          <linearGradient id="left" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2A2F55"/><stop offset="1" stop-color="#151830"/></linearGradient>
-          <linearGradient id="right" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#13162A"/><stop offset="1" stop-color="#363D6E"/></linearGradient>
-          <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0E1020" stop-opacity="0"/><stop offset="1" stop-color="#0E1020"/></linearGradient>
+          <linearGradient id="right" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1A1E36"/><stop offset="1" stop-color="#363D6E"/></linearGradient>
         </defs>
-        <polygon points="0,0 620,0 480,200 0,200" fill="url(#left)"/>
-        <polygon points="620,0 1000,0 1000,200 480,200" fill="url(#right)"/>
-        <g class="speed">
-          <line x1="660" y1="200" x2="780" y2="0"/><line x1="757" y1="200" x2="877" y2="0"/><line x1="854" y1="200" x2="974" y2="0"/>
-          <line x1="951" y1="200" x2="1071" y2="0"/><line x1="563" y1="200" x2="683" y2="0"/><line x1="1048" y1="200" x2="1168" y2="0"/>
-        </g>
-        <polygon class="edge" points="615,0 632,0 560,97 585,97 475,200 540,90"/>
-        <rect x="0" y="130" width="1000" height="70" fill="url(#fade)"/>
+        <polygon points="700,0 1000,0 1000,52 668,52" fill="url(#right)"/>
+        <polygon class="edge" points="694,0 703,0 671,52 662,52"/>
+        <g class="speed"><line x1="760" y1="52" x2="792" y2="0"/><line x1="857" y1="52" x2="889" y2="0"/><line x1="954" y1="52" x2="986" y2="0"/><line x1="1051" y1="52" x2="1083" y2="0"/></g>
       </svg>
-      <img class="logo" src="brand/tvc-ember-logo.png" alt="TvC Ember Netplay">
-      <div class="tag">TATSUNOKO VS. CAPCOM · ROLLBACK NETPLAY · SETUP</div>
+      <img class="mark" src="brand/tvc-ember-mark.png" alt="">
+      <div class="brand"><b>TvC Ember</b><small>ROLLBACK NETPLAY · SETUP</small></div>
       <div class="ver" id="ver"></div>
     </header>
     <div id="selfbar" class="bar" hidden></div>
     <main id="main">
       <section id="view" class="view"></section>
     </main>
+    <div id="busy" class="busy" hidden><i></i></div>
     <footer id="foot"></footer>
     <div id="drop" class="drop" hidden><div><b>Drop your disc here</b><span>ISO, RVZ, WIA, WBFS, GCZ or CISO, or the extracted disc's folder</span></div></div>
   </div>
