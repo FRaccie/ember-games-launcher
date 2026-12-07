@@ -16,6 +16,9 @@ let lastError = null;
 let vcText = null;
 let desktop = true;
 let folder = "";
+let panel = null;         // "portable" | "restore": the portable copy panels
+let pf = { out: "", save: null, copy: "", from: "" };   // their fields
+let job = null;           // { kind, running, step, lines: [], warnings: [], made, result, error }
 
 const TIP = `<div class="note tip"><b>First start: create your save</b>
   <p>The first time, after the logos, the game says there is no save data and offers to create it. <b>Press Up once</b>
@@ -40,6 +43,8 @@ function render() {
   const v = $("#view");
   if (working) return (v.innerHTML = progressView());
   if (!ov.dir) return (v.innerHTML = installView());
+  if (panel === "portable") return (v.innerHTML = portableView());
+  if (panel === "restore") return (v.innerHTML = restoreView());
   if (!ov.game || !ov.game.built) return (v.innerHTML = setupView());
   v.innerHTML = homeView();
 }
@@ -131,6 +136,86 @@ function homeView() {
     ${ov.tipSeen ? "" : TIP}${upd}${footerActions()}`;
 }
 
+// ---------------------------------------------------------------- portable copies
+
+const MB = (b) => `${(b / 1048576).toLocaleString("en", { maximumFractionDigits: 0 })} MB`;
+
+function jobView(kind) {
+  if (!job || job.kind !== kind) return "";
+  const warn = job.warnings.length
+    ? `<div class="note warn"><b>Note${job.warnings.length > 1 ? "s" : ""}</b>${job.warnings.map((w) => `<p class="small muted">${esc(w)}</p>`).join("")}</div>` : "";
+  if (job.running) {
+    return `<div><b>${esc(job.step || "Starting…")}</b></div><div class="meter busy"><i></i></div>
+      <div class="detail">${esc(job.lines[job.lines.length - 1] || "")}</div>${warn}`;
+  }
+  if (job.error) return `<div class="note err"><b>That did not work</b><p class="muted">${esc(job.error)}</p></div>${warn}`;
+  if (job.made) {
+    return `<div class="note ok"><b>Portable copy made</b><p class="muted">${esc(job.made.zip)} · ${MB(job.made.bytes)}</p>
+      <p class="small">${esc(ov.portableNote)}</p>
+      <div class="row"><button class="btn" data-act="show-portable" data-path="${esc(job.made.zip)}">Show in folder</button></div></div>${warn}`;
+  }
+  if (job.result) {
+    return `<div class="note ok"><b>Movies restored</b><p class="muted">${esc(job.result)}</p>
+      ${job.lines.filter((l) => /^restored/.test(l)).map((l) => `<p class="small muted">${esc(l)}</p>`).join("")}</div>${warn}`;
+  }
+  return warn;
+}
+
+function portableView() {
+  const busy = job && job.running;
+  const exists = job && job.kind === "portable" && job.error && /already exists/.test(job.error);
+  const radio = (v, t) => `<label class="check"><input type="radio" name="psave" data-field="save" value="${v}" ${pf.save === v ? "checked" : ""} ${busy ? "disabled" : ""}> ${t}</label>`;
+  return `<div class="card"><h1>Create a portable copy</h1>
+    <p class="muted">One zip of your TvC Ember install that runs from any folder, to move the game to another PC. This is the
+    <b>small version</b>: the six movies are cut to their first second (the copy's Restore-Movies, or <b>Restore movies</b> here,
+    puts them back). Everything else is the full game, and it plays online against normal installs.</p>
+    <div class="note tip"><b>Don't share it</b><p class="muted">${esc(ov.portableNote)} It holds the tvc.exe built from your
+    disc and your disc's data. Your Ember ID is never in it.</p></div>
+    <div><b>Save the zip in</b></div>
+    <div class="row"><input type="text" id="pout" data-field="out" class="grow" value="${esc(pf.out)}" spellcheck="false" ${busy ? "disabled" : ""}>
+      <button class="btn" data-act="browse-pout" ${busy ? "disabled" : ""}>Change…</button></div>
+    <div><b>Put your save in the copy?</b></div>
+    <div class="row">${radio("yes", "Yes, with my save")}${radio("no", "No, the copy starts without a save")}</div>
+    ${errorNote()}${jobView("portable")}
+    <div class="row"><button class="btn primary" data-act="portable-run" ${busy || !pf.save || !pf.out.trim() ? "disabled" : ""}>Create portable copy</button>
+      ${exists ? `<button class="btn" data-act="portable-replace">Replace the existing zip</button>` : ""}
+      <button class="btn" data-act="panel-close" ${busy ? "disabled" : ""}>Back</button>
+      <span class="small muted">A few minutes; close the game first.</span></div></div>`;
+}
+
+function restoreView() {
+  const busy = job && job.running;
+  const d = busy ? "disabled" : "";
+  return `<div class="card"><h1>Restore the movies of a portable copy</h1>
+    <p class="muted">A small portable copy has its six movies cut to one second. This puts the full movies back into it, each
+    checked against the original. Nothing else in the copy changes.</p>
+    <div><b>The portable copy</b> <span class="small muted">(the folder you unzipped it to)</span></div>
+    <div class="row"><input type="text" id="rcopy" data-field="copy" class="grow" value="${esc(pf.copy)}" spellcheck="false" ${d}>
+      <button class="btn" data-act="browse-rcopy" ${d}>Choose…</button></div>
+    <div><b>Where the full movies come from</b></div>
+    <div class="row"><input type="text" id="rfrom" data-field="from" class="grow" value="${esc(pf.from)}" spellcheck="false" ${d}>
+      <button class="btn" data-act="browse-rfrom-file" ${d}>Disc image or zip…</button>
+      <button class="btn" data-act="browse-rfrom-dir" ${d}>Folder…</button></div>
+    <p class="small muted">Your disc image (${esc(ov.formats)}), your extracted disc, a full TvC Ember install or a full portable
+    copy (.zip). The same disc (region) the copy was made from. A disc image is read with this install's build tools.</p>
+    ${errorNote()}${jobView("restore")}
+    <div class="row"><button class="btn primary" data-act="restore-run" ${busy || !pf.copy.trim() || !pf.from.trim() ? "disabled" : ""}>Restore movies</button>
+      <button class="btn" data-act="panel-close" ${d}>Back</button></div></div>`;
+}
+
+async function runJob(kind, call) {
+  job = { kind, running: true, step: "", lines: [], warnings: [] };
+  render();
+  try {
+    const r = await call();
+    if (kind === "portable") job.made = r; else job.result = r;
+  } catch (e) {
+    job.error = errText(e);
+  } finally {
+    job.running = false;
+  }
+}
+
 function footerActions() {
   return `<div class="row">
     <button class="btn" data-act="check">Check for updates</button>
@@ -138,7 +223,8 @@ function footerActions() {
     <button class="btn" data-act="open-folder">Open folder</button>
     ${ov.game ? `<button class="btn" data-act="rebuild">Set up from disc again</button>` : ""}
     <span class="grow"></span>
-    <!-- room for "Create portable copy" (make-portable) once it has a command line to call -->
+    ${ov.game && ov.game.built && ov.portableReady ? `<button class="btn" data-act="portable">Create portable copy</button>` : ""}
+    <button class="btn" data-act="restore">Restore movies</button>
     <button class="btn danger" data-act="uninstall">Uninstall</button></div>
     <p class="small muted">VC++ runtime: ${ov.vc.ok ? "installed" : "missing or older than 14.51"} ${esc(ov.vc.version || "")}${ov.vc.forcedMissing ? " (test: treated as missing)" : ""}</p>`;
 }
@@ -233,6 +319,47 @@ async function act(name, el) {
         await invoke("self_update");
         return;
       }
+      case "portable":
+        panel = "portable";
+        pf.out = pf.out || ov.portableOut;
+        if (job && job.kind !== "portable") job = null;
+        break;
+      case "restore":
+        panel = "restore";
+        if (job && job.kind !== "restore") job = null;
+        break;
+      case "panel-close":
+        panel = null;
+        job = null;
+        break;
+      case "browse-pout": {
+        const d = await T.dialog.open({ directory: true, title: "Choose where the portable copy's zip goes" });
+        if (d) pf.out = d;
+        break;
+      }
+      case "browse-rcopy": {
+        const d = await T.dialog.open({ directory: true, title: "Choose the portable copy (the folder you unzipped it to)" });
+        if (d) pf.copy = d;
+        break;
+      }
+      case "browse-rfrom-file": {
+        const f = await T.dialog.open({ title: "Choose your disc image or a full portable copy", filters: [{ name: "Disc image or zip", extensions: [...ov.extensions, "zip"] }, { name: "All files", extensions: ["*"] }] });
+        if (f) pf.from = f;
+        break;
+      }
+      case "browse-rfrom-dir": {
+        const d = await T.dialog.open({ directory: true, title: "Choose the extracted disc or a full TvC Ember install" });
+        if (d) pf.from = d;
+        break;
+      }
+      case "portable-run":
+      case "portable-replace":
+        await runJob("portable", () => invoke("make_portable", { out: pf.out.trim(), save: pf.save === "yes", force: name === "portable-replace" }));
+        break;
+      case "restore-run":
+        await runJob("restore", () => invoke("restore_movies", { copy: pf.copy.trim(), from: pf.from.trim() }));
+        break;
+      case "show-portable": await invoke("show_portable", { path: el.dataset.path }); break;
       case "uninstall": await invoke("uninstall"); return;
       case "retry": if (retry) return retry(); break;
       case "issues": await invoke("open_url", { url: "https://github.com/FRaccie/TvC-Ember/issues" }); break;
@@ -282,6 +409,27 @@ async function check(again) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b && !b.disabled) act(b.dataset.act, b);
+});
+
+// The portable panels' fields keep what is typed (the page is drawn again on every change).
+document.addEventListener("input", (e) => {
+  const f = e.target.dataset && e.target.dataset.field;
+  if (!f) return;
+  pf[f] = e.target.value;
+  if (e.target.type === "radio") render();
+  else {
+    const run = $("[data-act=portable-run]") || $("[data-act=restore-run]");
+    if (run) run.disabled = (job && job.running) || (panel === "portable" ? !pf.save || !pf.out.trim() : !pf.copy.trim() || !pf.from.trim());
+  }
+});
+
+T.event.listen("portable", (e) => {
+  if (!job || !job.running) return;
+  const l = e.payload;
+  if (l.kind === "step") { job.step = l.id === "zip" && /^\d+\/\d+ files$/.test(l.text) ? `Writing the zip: ${l.text}` : l.text; job.lines.push(l.text); }
+  else if (l.kind === "warn") job.warnings.push(l.text);
+  else if (l.kind === "text") { job.lines.push(l.text); if (job.kind === "restore") job.step = l.text; }
+  render();
 });
 
 T.event.listen("progress", (e) => {

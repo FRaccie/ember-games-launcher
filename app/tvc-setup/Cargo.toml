@@ -1,8 +1,8 @@
 [package]
 name = "tvc-ember-setup"
 # The version players see is TVC_EMBER_SETUP_VERSION at build time (the TvC Ember release that publishes it, see
-# build.rs); this one is for builds without it.
-version = "0.1.0"
+# build.rs); this one is for builds without it (the current release).
+version = "0.1.0-beta.2"
 edition.workspace = true
 license.workspace = true
 description = "TvC Ember Setup: installs, builds from the player's disc and updates TvC Ember"

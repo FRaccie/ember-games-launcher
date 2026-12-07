@@ -83,6 +83,12 @@ and `SHA256SUMS` and moved over the running exe (the old one is renamed to `.old
   without it the exe says so in a message box.
 - `--cli` runs the same work without the window (`install-app`, `setup`, `check`, `update`, `self-update`, `play`,
   `vc-check`, `vc-repair`, ...); `--uninstall [--quiet] [--keep-data|--delete-data]` is what Apps & Features starts.
+- Portable copies (`portable.rs`): **Create portable copy** runs the release package's `package\Make-PortableCopy.ps1
+  -Progress` (TvC Ember's `scripts/make-portable.ps1`; the small copy, the save in or out as the player answers, into the
+  folder they choose) and shows its `@step` / `@warn` / `@done` / `@error` lines with the don't-share note; **Restore
+  movies** runs a small copy's own `Restore-Movies.ps1 -From <disc image, extracted disc, full install or full zip>` with
+  the install's DolphinTool. Both with Windows PowerShell, hidden. `--cli portable <out> yes|no [--force]` and
+  `--cli restore-movies <copy> <from>` do the same without the window.
 - Tests: `TVC_EMBER_SETUP_SANDBOX=<folder>` keeps shortcuts, registry key and default folder there;
   `EMBER_GAMES_RELEASES` serves releases from a folder; `TVC_EMBER_VC_FORCE_MISSING=1`, `TVC_EMBER_VC_URL` (or `none`)
   and `TVC_EMBER_VC_DRYRUN=1` exercise the Visual C++ step without changing the PC.

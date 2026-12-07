@@ -7,6 +7,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod core;
+mod portable;
 mod vc;
 mod win;
 
@@ -95,6 +96,11 @@ struct Overview {
     formats: &'static str,
     extensions: Vec<&'static str>,
     steps: Vec<&'static str>,
+    /// This install's release can make a portable copy (its package has the maker).
+    portable_ready: bool,
+    /// Where a portable copy goes unless the player chooses another folder.
+    portable_out: PathBuf,
+    portable_note: &'static str,
 }
 
 #[derive(Serialize)]
@@ -135,6 +141,9 @@ fn overview_of(c: &Ctx) -> Overview {
         formats: disc::IMAGE_FORMATS,
         extensions: disc::IMAGE_EXTENSIONS.to_vec(),
         steps: disc::STEPS.to_vec(),
+        portable_ready: c.dir.as_deref().and_then(portable::maker).is_some(),
+        portable_out: core::places().desktop,
+        portable_note: portable::NOT_SHARE,
     }
 }
 
@@ -219,6 +228,33 @@ async fn vc_repair(c: &Ctx, on: SayLine) -> Res<String> {
     let say = move |t: &str, d: &str| on(t, d);
     let r = vc::ensure(&c.http, &c.data.join("downloads"), tools.as_deref(), true, &say).await;
     c.log(&format!("Visual C++ runtime repair: {r:?}"));
+    r
+}
+
+/// The small portable copy of this install's game (the package's Make-PortableCopy.ps1) into `out`.
+fn make_portable_copy(
+    c: &Ctx,
+    out: &Path,
+    save: bool,
+    force: bool,
+    on: &mut dyn FnMut(portable::Line),
+) -> Res<portable::Made> {
+    let _busy = Busy::take(c)?;
+    let dir = c.dir()?;
+    let rec = State::load(dir).game.ok_or("Set the game up from your disc first.")?;
+    c.log(&format!("portable copy into {} (save {save})", out.display()));
+    let r = portable::make_copy(dir, &rec.game_dir, out, save, force, on);
+    c.log(&format!("portable copy: {r:?}"));
+    r
+}
+
+/// The full movies back into a small portable copy, a disc image read with this install's DolphinTool.
+fn restore_portable_movies(c: &Ctx, copy: &Path, from: &Path, on: &mut dyn FnMut(portable::Line)) -> Res<String> {
+    let _busy = Busy::take(c)?;
+    let tool = c.dir.as_deref().and_then(core::cached_tools).map(|t| t.join("dolphin").join("DolphinTool.exe"));
+    c.log(&format!("restore movies of {} from {}", copy.display(), from.display()));
+    let r = portable::restore_movies(copy, from, tool.as_deref(), on);
+    c.log(&format!("restore movies: {r:?}"));
     r
 }
 
@@ -368,6 +404,42 @@ fn open_path(c: tauri::State<Ctx>, what: String) -> Res<()> {
     };
     if !p.exists() {
         return Err(format!("{} is not there yet.", p.display()));
+    }
+    let arg = if p.is_file() { format!("/select,{}", p.display()) } else { p.display().to_string() };
+    std::process::Command::new("explorer.exe").arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn make_portable(
+    app: tauri::AppHandle,
+    c: tauri::State<'_, Ctx>,
+    out: String,
+    save: bool,
+    force: bool,
+) -> Res<portable::Made> {
+    let mut on = move |l: portable::Line| {
+        let _ = app.emit("portable", l);
+    };
+    tokio::task::block_in_place(|| make_portable_copy(&c, Path::new(out.trim()), save, force, &mut on))
+}
+
+#[tauri::command]
+async fn restore_movies(app: tauri::AppHandle, c: tauri::State<'_, Ctx>, copy: String, from: String) -> Res<String> {
+    let mut on = move |l: portable::Line| {
+        let _ = app.emit("portable", l);
+    };
+    tokio::task::block_in_place(|| restore_portable_movies(&c, Path::new(copy.trim()), Path::new(from.trim()), &mut on))
+}
+
+/// Shows a portable copy (its zip, or its folder) in Explorer.
+#[tauri::command]
+fn show_portable(path: String) -> Res<()> {
+    let p = PathBuf::from(path.trim());
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let ok = p.is_file() && name.starts_with("TvC_Ember_Portable_") && name.ends_with(".zip")
+        || p.is_dir() && portable::find_copy(&p).is_some();
+    if !ok {
+        return Err(format!("{} is not a portable copy.", p.display()));
     }
     let arg = if p.is_file() { format!("/select,{}", p.display()) } else { p.display().to_string() };
     std::process::Command::new("explorer.exe").arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -598,7 +670,22 @@ fn cli_main(args: &[String]) -> i32 {
             }
             "vc-file" => vc::check_file(Path::new(&pos(3))).map(|v| format!("Microsoft-signed, version {v}")),
             "vc-repair" => vc_repair(&c, Arc::new(|t: &str, d: &str| say(&format!("{t} {d}")))).await,
-            _ => Err("usage: --cli version|overview|install-app <folder> [--no-desktop]|disc <path>|setup disc|install|kept [path]|check|update|self-update|play|vc-status|vc-check|vc-file <exe>|vc-repair [--dir <install>]".into()),
+            "portable" => {
+                let save = match pos(4).as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err("usage: --cli portable <out folder> yes|no [--force]".into()),
+                };
+                let force = args.iter().any(|a| a == "--force");
+                let m = tokio::task::block_in_place(|| {
+                    make_portable_copy(&c, Path::new(&pos(3)), save, force, &mut |l| say(&format!("{l:?}")))
+                })?;
+                Ok(format!("made {} ({} bytes, {} warnings)", m.zip.display(), m.bytes, m.warnings.len()))
+            }
+            "restore-movies" => tokio::task::block_in_place(|| {
+                restore_portable_movies(&c, Path::new(&pos(3)), Path::new(&pos(4)), &mut |l| say(&format!("{l:?}")))
+            }),
+            _ => Err("usage: --cli version|overview|install-app <folder> [--no-desktop]|disc <path>|setup disc|install|kept [path]|check|update|self-update|play|vc-status|vc-check|vc-file <exe>|vc-repair|portable <out> yes|no [--force]|restore-movies <copy> <from> [--dir <install>]".into()),
         }
     });
     match r {
@@ -679,6 +766,9 @@ fn main() {
             play_game,
             repair_vc,
             open_path,
+            make_portable,
+            restore_movies,
+            show_portable,
             open_url,
             uninstall
         ])
