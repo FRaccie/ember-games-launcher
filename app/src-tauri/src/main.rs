@@ -219,7 +219,7 @@ async fn install_mod(
 ) -> Res<Installed> {
     if app.game(&id)?.disc.is_some() {
         // Update (or go back) from the disc data the mod's folder already has.
-        return disc_build(&window, &app, &id, disc::From::Kept, tag).await;
+        return disc_build(&window, &app, &id, disc::From::Kept, tag, false).await;
     }
     {
         let mut busy = app.busy.lock().unwrap();
@@ -329,7 +329,9 @@ async fn disc_setup(
         "kept" => disc::From::Kept,
         _ => return Err("unknown source".into()),
     };
-    disc_build(&window, &app, &id, from, None).await
+    // Asked for by the player: always built, and from the version installed (no silent update).
+    let tag = app.state.lock().unwrap().mods.get(&id).map(|m| m.tag.clone());
+    disc_build(&window, &app, &id, from, tag, true).await
 }
 
 async fn disc_build(
@@ -338,6 +340,7 @@ async fn disc_build(
     id: &str,
     from: disc::From,
     tag: Option<String>,
+    force: bool,
 ) -> Res<Installed> {
     {
         let mut busy = app.busy.lock().unwrap();
@@ -366,6 +369,7 @@ async fn disc_build(
         tag,
         previous,
         from,
+        force,
         running: &running,
     };
     let result = disc::setup(setup, &emit).await;
@@ -485,8 +489,14 @@ fn uninstall_mod(app: tauri::State<App>, id: String) -> Res<Option<PathBuf>> {
     let mut kept = None;
     // A copy the launcher took over belongs to its own setup: it is only forgotten.
     if !rec.adopted {
-        // Only a folder the launcher made and that holds the mod's launcher.
-        if !rec.dir.join(&game.module.launcher).is_file() || !rec.dir.ends_with(&game.module.folder) {
+        // Only a folder the launcher made and that holds the mod's launcher (a disc game: its own
+        // mod folder, built or not, since a failed rebuild leaves no exe).
+        let ours = if game.disc.is_some() {
+            rec.dir == disc::mod_dir(&app.data, &game)
+        } else {
+            rec.dir.join(&game.module.launcher).is_file()
+        };
+        if !ours || !rec.dir.ends_with(&game.module.folder) {
             return Err("that folder does not look like the mod's; leaving it".into());
         }
         if app.building.lock().unwrap().contains_key(&id) {

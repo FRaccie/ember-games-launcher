@@ -33,6 +33,7 @@ function discState(g) {
   if (!g.installed && g.disc.installs.some((c) => c.verdict === "ok"))
     return { tone: "wait", chip: "TvC Stars found · set up from its disc", primary: "Set up from your disc", act: "disc" };
   if (!g.installed) return { tone: "", chip: "Needs your own disc", primary: "Set up from your disc", act: "disc" };
+  if (!g.disc.built) return { tone: "bad", chip: "Not built · the last build did not finish", primary: "Build again", act: "rebuild" };
   const l = latest[g.id];
   if (l && l.release && l.release.tag !== g.installed.tag)
     return { tone: "wait", chip: "Update ready · " + l.release.tag, primary: "Update and play", act: "update" };

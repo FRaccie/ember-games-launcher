@@ -409,6 +409,7 @@ async fn main() {
                 tag: None,
                 previous: state.mods.get(&game.id).cloned(),
                 from,
+                force: true,
                 running: &running,
             };
             match disc::setup(setup, &on).await {

@@ -549,7 +549,16 @@ fn run_installer(
     }
     let mut child = cmd.spawn()?;
     let out = child.stdout.take().expect("piped");
-    *running.0.lock().unwrap() = Some(child);
+    {
+        // A cancel between the check above and here found no child to kill: end it now.
+        let mut held = running.0.lock().unwrap();
+        *held = Some(child);
+        if running.cancelled() {
+            if let Some(c) = held.as_mut() {
+                let _ = c.kill();
+            }
+        }
+    }
     let (mut done, mut error, mut hello) = (None, None, false);
     for line in std::io::BufReader::new(out).lines() {
         let Ok(line) = line else { break };
@@ -647,16 +656,23 @@ pub fn needs_build(before: Option<&Built>, now: &Built, game_dir: &Path, exe: &s
     before != Some(now) || !game_dir.join(exe).is_file()
 }
 
-/// Copies the mod's own files over the built game folder. Returns how many were written.
+/// Copies the mod's own files over the built game folder. Returns how many were written. Under
+/// [`PLAYER_FILES`] (the player's settings and profile) a file is only put where there is none yet:
+/// a default the package ships never replaces what the player set.
 pub fn apply_overlay(from: &Path, to: &Path) -> std::io::Result<usize> {
+    overlay(from, to, false)
+}
+
+fn overlay(from: &Path, to: &Path, players: bool) -> std::io::Result<usize> {
     let mut n = 0;
     for e in std::fs::read_dir(from)? {
         let e = e?;
         let target = to.join(e.file_name());
+        let players = players || PLAYER_FILES.iter().any(|p| e.file_name() == *p);
         if e.file_type()?.is_dir() {
             std::fs::create_dir_all(&target)?;
-            n += apply_overlay(&e.path(), &target)?;
-        } else {
+            n += overlay(&e.path(), &target, players)?;
+        } else if !(players && target.exists()) {
             std::fs::copy(e.path(), &target)?;
             n += 1;
         }
@@ -695,23 +711,37 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Before an uninstall: the save (and the game's settings) go to `keep`, so removing the mod's
-/// folder never loses them. Returns the folder they went to, if there was anything.
+/// What of the player's lives in the game folder besides the save: the game's settings and Ember's
+/// profile. Uninstall keeps them; an update must not replace them.
+pub const PLAYER_FILES: [&str; 2] = ["tvc.ini", "TvCEmber"];
+
+/// Before an uninstall: everything of the player's goes to `keep`, so removing the mod's folder
+/// never loses it: the save (`nand`, `nand_online`) of every data folder, built or not (a failed
+/// rebuild can leave the save without the game data), as `<data folder>/<name>`, and
+/// [`PLAYER_FILES`]. Returns the folder they went to, if there was anything.
 pub fn keep_save(game: &Game, dir: &Path, keep: &Path) -> std::io::Result<Option<PathBuf>> {
     let Some(disc) = &game.disc else { return Ok(None) };
     let game_dir = dir.join(&disc.build.game);
-    let Some((d, _)) = game_data(&game_dir, &disc.build.data_dirs) else { return Ok(None) };
     let mut any = false;
-    for name in ["nand", "nand_online"] {
-        let from = game_dir.join(&d).join(name);
+    for d in &disc.build.data_dirs {
+        for name in ["nand", "nand_online"] {
+            let from = game_dir.join(d).join(name);
+            if from.is_dir() {
+                copy_tree(&from, &keep.join(d).join(name))?;
+                any = true;
+            }
+        }
+    }
+    for name in PLAYER_FILES {
+        let from = game_dir.join(name);
         if from.is_dir() {
             copy_tree(&from, &keep.join(name))?;
             any = true;
+        } else if from.is_file() {
+            std::fs::create_dir_all(keep)?;
+            std::fs::copy(&from, keep.join(name))?;
+            any = true;
         }
-    }
-    if game_dir.join("tvc.ini").is_file() {
-        std::fs::create_dir_all(keep)?;
-        std::fs::copy(game_dir.join("tvc.ini"), keep.join("tvc.ini"))?;
     }
     Ok(any.then(|| keep.to_path_buf()))
 }
@@ -814,6 +844,9 @@ pub struct Setup<'a> {
     pub tag: Option<String>,
     pub previous: Option<Installed>,
     pub from: From,
+    /// The player asked for this build (set up, "Build again", another disc): build even when the
+    /// same source, tools and disc built the folder already. An update builds only what changed.
+    pub force: bool,
     pub running: &'a Running,
 }
 
@@ -998,7 +1031,7 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
     now.disc = kept_disc.clone();
     let exe_rel = Path::new(&s.game.module.launcher).strip_prefix(&disc.build.game).unwrap_or(Path::new("tvc.exe"));
     let new_disc = disc_arg.is_some() && before.as_ref().is_none_or(|b| b.disc != kept_disc || kept_disc.is_empty());
-    if new_disc || needs_build(before.as_ref(), &now, &game_dir, &exe_rel.to_string_lossy()) {
+    if s.force || new_disc || needs_build(before.as_ref(), &now, &game_dir, &exe_rel.to_string_lossy()) {
         let p = Prepare {
             installer,
             disc: disc_arg,
@@ -1288,8 +1321,37 @@ mod tests {
         let keep = t.path().join("kept");
         std::fs::write(ours.join("tvc.ini"), "[pads]").unwrap();
         assert_eq!(keep_save(&g, &t.path().join("mod"), &keep).unwrap(), Some(keep.clone()));
-        assert_eq!(std::fs::read_to_string(keep.join("nand/title/save.bin")).unwrap(), "played since");
+        assert_eq!(std::fs::read_to_string(keep.join("game/nand/title/save.bin")).unwrap(), "played since");
         assert!(keep.join("tvc.ini").is_file());
+    }
+
+    #[test]
+    fn uninstall_keeps_the_save_and_profile_without_game_data() {
+        // A rebuild that failed after clearing DATA: no sys/main.dol, the save and profile still there.
+        let g = tvc();
+        let t = tempfile::tempdir().unwrap();
+        let ours = t.path().join("mod/TvC_Stars");
+        std::fs::create_dir_all(ours.join("game/nand/title")).unwrap();
+        std::fs::write(ours.join("game/nand/title/save.bin"), "mine").unwrap();
+        std::fs::create_dir_all(ours.join("juego/nand_online")).unwrap();
+        std::fs::write(ours.join("juego/nand_online/x.bin"), "old").unwrap();
+        std::fs::create_dir_all(ours.join("TvCEmber/replays")).unwrap();
+        std::fs::write(ours.join("TvCEmber/profile.json"), "{}").unwrap();
+        std::fs::write(ours.join("TvCEmber/replays/r1.rep"), "r").unwrap();
+        let keep = t.path().join("kept");
+        assert_eq!(keep_save(&g, &t.path().join("mod"), &keep).unwrap(), Some(keep.clone()));
+        assert_eq!(std::fs::read_to_string(keep.join("game/nand/title/save.bin")).unwrap(), "mine");
+        assert!(keep.join("juego/nand_online/x.bin").is_file());
+        assert!(keep.join("TvCEmber/profile.json").is_file());
+        assert!(keep.join("TvCEmber/replays/r1.rep").is_file());
+
+        // Only settings: still reported, so the player is told where they went.
+        let only = t.path().join("only/TvC_Stars");
+        std::fs::create_dir_all(&only).unwrap();
+        std::fs::write(only.join("tvc.ini"), "[pads]").unwrap();
+        let keep2 = t.path().join("kept2");
+        assert_eq!(keep_save(&g, &t.path().join("only"), &keep2).unwrap(), Some(keep2.clone()));
+        assert_eq!(keep_save(&g, &t.path().join("none"), &t.path().join("kept3")).unwrap(), None);
     }
 
     #[test]
@@ -1444,5 +1506,18 @@ mod tests {
         assert_eq!(apply_overlay(&from, &to).unwrap(), 2);
         assert_eq!(std::fs::read_to_string(to.join("tvc_ember.dll")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(to.join("game/nand/save")).unwrap(), "save");
+
+        // Defaults for the player's settings and profile only fill in what is missing.
+        std::fs::create_dir_all(from.join("TvCEmber")).unwrap();
+        std::fs::write(from.join("tvc.ini"), "default").unwrap();
+        std::fs::write(from.join("TvCEmber/profile.json"), "default").unwrap();
+        std::fs::write(from.join("TvCEmber/new.json"), "default").unwrap();
+        std::fs::create_dir_all(to.join("TvCEmber")).unwrap();
+        std::fs::write(to.join("tvc.ini"), "mine").unwrap();
+        std::fs::write(to.join("TvCEmber/profile.json"), "mine").unwrap();
+        assert_eq!(apply_overlay(&from, &to).unwrap(), 3);
+        assert_eq!(std::fs::read_to_string(to.join("tvc.ini")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(to.join("TvCEmber/profile.json")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(to.join("TvCEmber/new.json")).unwrap(), "default");
     }
 }
