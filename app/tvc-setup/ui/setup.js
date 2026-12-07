@@ -19,6 +19,8 @@ let folder = "";
 let panel = null;         // "portable" | "restore": the portable copy panels
 let pf = { out: "", save: null, copy: "", from: "" };   // their fields
 let job = null;           // { kind, running, step, lines: [], warnings: [], made, result, error }
+let gfx = null;           // the graphics preset in tvc.ini (once the game is built)
+let gfxSaved = false;     // a preset was just picked
 
 const TIP = `<div class="note tip"><b>First start: create your save</b>
   <p>The first time, after the logos, the game says there is no save data and offers to create it. <b>Press Up once</b>
@@ -35,6 +37,8 @@ function fmtTime(s) {
 async function refresh() {
   ov = await invoke("overview");
   folder = folder || (ov.dir || ov.defaultDir);
+  gfx = null;
+  if (ov.game && ov.game.built) { try { gfx = await invoke("game_graphics"); } catch (e) { gfx = null; } }
   $("#ver").textContent = `Setup ${ov.version}${ov.sandbox ? " · sandbox" : ""}`;
   render();
 }
@@ -171,11 +175,25 @@ function homeView() {
       <div class="notes">${esc(u.notes || "No notes.")}</div>
       <p class="small muted">Only TvC Ember's files are replaced unless the game's source or the build tools changed (then it builds again from the game data here; no disc needed). Your save and settings are kept.
       <button class="btn link" data-act="release-page">Release page</button></p></div>` : "";
-  return `${installed}${errorNote()}
+  return `${installed}${graphicsCard()}${errorNote()}
     <div class="actions-row"><button class="btn primary big" data-act="play">PLAY</button>
       ${u ? `<button class="btn primary tall" data-act="update">Update</button>` : `<button class="btn tall" data-act="check">Check for updates</button>`}
       <button class="btn tall danger" data-act="uninstall">Uninstall</button></div>
     ${ov.tipSeen ? "" : TIP}${notes}${toolRow(true)}`;
+}
+
+// The graphics preset (resolution, antialiasing, texture filtering in tvc.ini); the renderer and controls stay.
+const RENDERER = { 0: "OpenGL", 1: "Vulkan", 2: "DirectX 11" };
+function graphicsCard() {
+  if (!gfx) return "";
+  const cur = gfx.presets.find((p) => p.id === gfx.preset);
+  const segs = gfx.presets.map((p) => `<button class="seg ${gfx.preset === p.id ? "on" : ""}" data-act="gfx" data-preset="${esc(p.id)}" title="${esc(p.detail)}">${esc(p.label)}</button>`).join("")
+    + (cur ? "" : `<span class="seg on custom" title="Set in the F1 menu or tvc.ini">Custom</span>`);
+  const v = gfx.values;
+  const what = cur ? esc(cur.detail) : `Custom: ${v.scale}x resolution, ${v.msaa}x antialiasing, ${v.aniso}x texture filtering (from the F1 menu or tvc.ini); a preset replaces these three`;
+  const renderer = esc(RENDERER[gfx.renderer] || "renderer " + gfx.renderer);
+  return `<div class="card">${slot("Graphics", `<div class="segs">${segs}</div>`,
+    `${what}. ${gfxSaved ? "<b>Saved:</b> it applies" : "Applies"} the next time the game starts. Renderer: ${renderer} (unchanged; F1 in the game).`, gfxSaved ? "ok" : "")}</div>`;
 }
 
 // ---------------------------------------------------------------- portable copies
@@ -342,7 +360,13 @@ async function act(name, el) {
       case "check":
         await check(true);
         break;
+      case "gfx":
+        retry = null;
+        gfx = await invoke("set_game_graphics", { preset: el.dataset.preset });
+        gfxSaved = true;
+        break;
       case "play":
+        gfxSaved = false;
         await invoke("play_game");
         await refresh();
         return;

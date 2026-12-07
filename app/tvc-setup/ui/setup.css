@@ -58,6 +58,13 @@ footer .grow { flex: 1; }
 .card.drop-target { border-style: dashed; }
 .card.drop-target.over, body.dragging .card.drop-target { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .card .value input[type=text] { width: 100%; }
+/* The graphics preset: one segmented row, the current one in lemon. */
+.segs { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0; }
+.seg { height: 32px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--button); color: var(--text); font-size: 13px; font-weight: 650; display: inline-flex; align-items: center; }
+.seg:hover:not(.on) { background: var(--hover); border-color: #5865A8; }
+.seg.on { background: var(--accent); color: var(--ink); border-color: var(--accent); cursor: default; }
+.seg.custom { background: transparent; color: var(--accent); }
+.sub b { color: var(--ok); font-weight: 650; }
 
 h1 { margin: 0; font-size: 22px; font-weight: 750; }
 h2 { margin: 0; font-size: 16px; font-weight: 700; }

@@ -219,6 +219,29 @@ fn play(c: &Ctx) -> Res<u32> {
     Ok(pid)
 }
 
+/// The game's tvc.ini and exe in this install (the game must be set up).
+fn game_files(c: &Ctx) -> Res<(PathBuf, PathBuf)> {
+    let rec = State::load(c.dir()?).game.ok_or("Set the game up from your disc first.")?;
+    let exe = rec.dir.join(&core::game().module.launcher);
+    Ok((egl_core::tvcini::ini_for(&exe), exe))
+}
+
+fn graphics(c: &Ctx) -> Res<egl_core::tvcini::Graphics> {
+    egl_core::tvcini::read(&game_files(c)?.0)
+}
+
+/// A graphics preset in tvc.ini: only its three keys change, and only with the game closed (it reads the file when it
+/// starts).
+fn set_graphics(c: &Ctx, preset: &str) -> Res<egl_core::tvcini::Graphics> {
+    let (ini, exe) = game_files(c)?;
+    if egl_core::tvcini::exe_running(&exe) {
+        return Err("Close the game first: the graphics preset applies when it starts.".into());
+    }
+    let g = egl_core::tvcini::apply(&ini, preset)?;
+    c.log(&format!("graphics preset {preset}: {:?}", g.values));
+    Ok(g)
+}
+
 /// A line for the page: a title and its detail.
 type SayLine = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -446,6 +469,16 @@ fn show_portable(path: String) -> Res<()> {
 }
 
 #[tauri::command]
+fn game_graphics(c: tauri::State<Ctx>) -> Res<egl_core::tvcini::Graphics> {
+    graphics(&c)
+}
+
+#[tauri::command]
+fn set_game_graphics(c: tauri::State<Ctx>, preset: String) -> Res<egl_core::tvcini::Graphics> {
+    set_graphics(&c, &preset)
+}
+
+#[tauri::command]
 fn open_url(url: String) -> Res<()> {
     if !url.starts_with("https://github.com/") {
         return Err("only GitHub pages".into());
@@ -660,6 +693,18 @@ fn cli_main(args: &[String]) -> i32 {
                 Ok(format!("swapped in {} from {}, restarted it", exe.display(), rel.tag))
             }
             "play" => play(&c).map(|pid| format!("pid {pid}")),
+            "graphics" => {
+                let g = if pos(3).is_empty() { graphics(&c)? } else { set_graphics(&c, &pos(3))? };
+                Ok(format!(
+                    "{} (scale {}, msaa {}, aniso {}; renderer {}; tvc.ini {})",
+                    g.preset.unwrap_or("custom"),
+                    g.values.scale,
+                    g.values.msaa,
+                    g.values.aniso,
+                    g.renderer,
+                    if g.exists { "present" } else { "not written yet" }
+                ))
+            }
             "vc-status" => Ok(format!("{:?}", vc::present())),
             "vc-check" => {
                 let f = c.data.join("downloads").join("vc_redist.x64.check.exe");
@@ -685,7 +730,7 @@ fn cli_main(args: &[String]) -> i32 {
             "restore-movies" => tokio::task::block_in_place(|| {
                 restore_portable_movies(&c, Path::new(&pos(3)), Path::new(&pos(4)), &mut |l| say(&format!("{l:?}")))
             }),
-            _ => Err("usage: --cli version|overview|install-app <folder> [--no-desktop]|disc <path>|setup disc|install|kept [path]|check|update|self-update|play|vc-status|vc-check|vc-file <exe>|vc-repair|portable <out> yes|no [--force]|restore-movies <copy> <from> [--dir <install>]".into()),
+            _ => Err("usage: --cli version|overview|install-app <folder> [--no-desktop]|disc <path>|setup disc|install|kept [path]|check|update|self-update|play|graphics [quality|balanced|performance]|vc-status|vc-check|vc-file <exe>|vc-repair|portable <out> yes|no [--force]|restore-movies <copy> <from> [--dir <install>]".into()),
         }
     });
     match r {
@@ -773,6 +818,8 @@ fn main() {
             restore_movies,
             show_portable,
             open_url,
+            game_graphics,
+            set_game_graphics,
             uninstall
         ])
         .build(tauri::generate_context!());
