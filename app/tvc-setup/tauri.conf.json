@@ -12,6 +12,6 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["../ui/brand/tvc/tvc-ember.ico"]
+    "icon": ["../ui/brand/tvc/tvc-ember.ico", "../ui/brand/tvc/tvc-ember-icon.png"]
   }
 }

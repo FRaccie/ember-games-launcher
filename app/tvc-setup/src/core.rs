@@ -96,7 +96,10 @@ pub struct State {
 
 impl State {
     pub fn load(dir: &Path) -> State {
-        std::fs::read_to_string(dir.join(STATE_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(dir.join(STATE_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         install::write_atomic(&dir.join(STATE_FILE), serde_json::to_string_pretty(self).unwrap().as_bytes())
@@ -420,9 +423,14 @@ pub async fn updates(http: &reqwest::Client, feed: &feed::Feed, state: &State, a
 
 /// Downloads the newer setup, checks it against the release's checksums (GitHub's digest and SHA256SUMS must agree)
 /// and puts it in place of this program. The caller starts it and exits.
-pub async fn self_update(http: &reqwest::Client, rel: &Release, on: impl FnMut(u64, u64) -> bool) -> Result<PathBuf, String> {
+pub async fn self_update(
+    http: &reqwest::Client,
+    rel: &Release,
+    on: impl FnMut(u64, u64) -> bool,
+) -> Result<PathBuf, String> {
     let me = exe();
-    let want = install::expected_sha256(http, rel).await.map_err(|e| format!("The new setup cannot be checked: {e}"))?;
+    let want =
+        install::expected_sha256(http, rel).await.map_err(|e| format!("The new setup cannot be checked: {e}"))?;
     let staged = me.with_extension("new");
     install::download(http, rel, &want, &staged, on).await.map_err(|e| format!("Not updated: {e}"))?;
     let got = install::sha256_file(&staged).map_err(|e| e.to_string())?;

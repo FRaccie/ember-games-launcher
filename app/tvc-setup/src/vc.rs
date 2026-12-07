@@ -83,7 +83,8 @@ pub fn outcome(code: u32) -> Outcome {
     }
 }
 
-pub const CANCELLED: &str = "The Microsoft Visual C++ runtime was not installed: Windows' permission prompt was declined or \
+pub const CANCELLED: &str =
+    "The Microsoft Visual C++ runtime was not installed: Windows' permission prompt was declined or \
      cancelled. TvC Ember needs it. Press Retry and choose Yes when Windows asks.";
 
 /// A redistributable fit to run: Microsoft's signature and 14.51 or later. Returns its file version.
@@ -179,7 +180,11 @@ pub async fn ensure(
     };
     // A repair of the version that is there; an install otherwise (a newer one is an upgrade).
     let same = before.installed && before.version.as_deref().is_some_and(|v| version.starts_with(&format!("{v}.")));
-    let args = if repair && same && !before.forced_missing { "/repair /quiet /norestart" } else { "/install /quiet /norestart" };
+    let args = if repair && same && !before.forced_missing {
+        "/repair /quiet /norestart"
+    } else {
+        "/install /quiet /norestart"
+    };
     say(
         "Installing the Microsoft Visual C++ runtime (needs your permission)",
         &format!(

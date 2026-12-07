@@ -2,7 +2,6 @@
 //! versions, and starting a program that may ask for elevation. Other systems get stubs (the setup is Windows only;
 //! they only let the workspace build there).
 
-use std::path::Path;
 
 /// Signer details of a file whose Authenticode signature Windows trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,11 +96,23 @@ mod imp {
     extern "system" {
         fn WinVerifyTrust(hwnd: *mut c_void, action: *mut Guid, data: *mut c_void) -> i32;
         fn WTHelperProvDataFromStateData(state: *mut c_void) -> *mut c_void;
-        fn WTHelperGetProvSignerFromChain(data: *mut c_void, signer: u32, counter: i32, idx: u32) -> *mut ProviderSigner;
+        fn WTHelperGetProvSignerFromChain(
+            data: *mut c_void,
+            signer: u32,
+            counter: i32,
+            idx: u32,
+        ) -> *mut ProviderSigner;
     }
     #[link(name = "crypt32")]
     extern "system" {
-        fn CertGetNameStringW(cert: *const c_void, kind: u32, flags: u32, para: *const c_void, out: *mut u16, n: u32) -> u32;
+        fn CertGetNameStringW(
+            cert: *const c_void,
+            kind: u32,
+            flags: u32,
+            para: *const c_void,
+            out: *mut u16,
+            n: u32,
+        ) -> u32;
     }
     #[link(name = "version")]
     extern "system" {
@@ -165,7 +176,8 @@ mod imp {
             // SAFETY: a verified state has provider data with at least one signer and its chain.
             unsafe {
                 let prov = WTHelperProvDataFromStateData(data.state);
-                let sg = if prov.is_null() { std::ptr::null_mut() } else { WTHelperGetProvSignerFromChain(prov, 0, 0, 0) };
+                let sg =
+                    if prov.is_null() { std::ptr::null_mut() } else { WTHelperGetProvSignerFromChain(prov, 0, 0, 0) };
                 if sg.is_null() || (*sg).cert_count == 0 || (*sg).certs.is_null() {
                     return Err("its signer cannot be read".into());
                 }
@@ -181,7 +193,7 @@ mod imp {
             }
         })();
         data.state_action = 2; // WTD_STATEACTION_CLOSE
-        // SAFETY: closes the state opened above.
+                               // SAFETY: closes the state opened above.
         unsafe { WinVerifyTrust(-1isize as *mut c_void, &mut action, &mut data as *mut _ as *mut c_void) };
         result
     }
@@ -274,7 +286,8 @@ mod imp {
         // SAFETY: COM on this thread (S_FALSE when already initialised is fine); the interfaces drop themselves.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
             link.SetPath(&HSTRING::from(target.as_os_str())).map_err(|e| e.to_string())?;
             link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str())).map_err(|e| e.to_string())?;
             link.SetIconLocation(&HSTRING::from(target.as_os_str()), 0).map_err(|e| e.to_string())?;
@@ -346,8 +359,3 @@ mod imp {
 }
 
 pub use imp::{ask, file_version, run_wait, shortcut, signer, wait_pid, Answer};
-
-/// A path as Windows' message boxes and the registry show it.
-pub fn shown(p: &Path) -> String {
-    p.display().to_string()
-}

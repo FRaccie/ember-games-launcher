@@ -140,7 +140,12 @@ fn overview_of(c: &Ctx) -> Overview {
 
 /// Sets the game up (or updates it): egl-core's disc setup into the install folder, with this program's Visual C++
 /// runtime step (Microsoft's download, the build tools' copy when it fails).
-async fn game_setup(c: &Ctx, from: disc::From, tag: Option<String>, on: Arc<dyn Fn(disc::Progress) + Send + Sync>) -> Res<Installed> {
+async fn game_setup(
+    c: &Ctx,
+    from: disc::From,
+    tag: Option<String>,
+    on: Arc<dyn Fn(disc::Progress) + Send + Sync>,
+) -> Res<Installed> {
     let _busy = Busy::take(c)?;
     let dir = c.dir()?.to_path_buf();
     let g = core::game();
@@ -152,7 +157,9 @@ async fn game_setup(c: &Ctx, from: disc::From, tag: Option<String>, on: Arc<dyn 
     let (http, work) = (c.http.clone(), dir.join("downloads"));
     let on_vc = on.clone();
     let hook = move |tools: &Path| -> Result<(), String> {
-        let say = |t: &str, d: &str| on_vc(disc::Progress { step: 3, text: t.into(), detail: d.into(), fraction: -1.0 });
+        let say = |t: &str, d: &str| {
+            on_vc(disc::Progress { step: 3, text: t.into(), detail: d.into(), fraction: -1.0, ..Default::default() })
+        };
         let r = tokio::runtime::Handle::current().block_on(vc::ensure(&http, &work, Some(tools), false, &say))?;
         say(&r, "");
         Ok(())
@@ -212,7 +219,11 @@ async fn vc_repair(c: &Ctx, on: Arc<dyn Fn(&str, &str) + Send + Sync>) -> Res<St
 
 /// Starts `exe` with `args`, detached, and returns at once.
 fn spawn(exe: &Path, args: &[&str]) -> Res<()> {
-    std::process::Command::new(exe).args(args).spawn().map(|_| ()).map_err(|e| format!("Cannot start {}: {e}", exe.display()))
+    std::process::Command::new(exe)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Cannot start {}: {e}", exe.display()))
 }
 
 // ------------------------------------------------------------------ the window's commands
@@ -263,7 +274,12 @@ fn window_progress(app: &tauri::AppHandle) -> Arc<dyn Fn(disc::Progress) + Send 
 }
 
 #[tauri::command]
-async fn setup_game(app: tauri::AppHandle, c: tauri::State<'_, Ctx>, from: String, path: Option<String>) -> Res<GameView> {
+async fn setup_game(
+    app: tauri::AppHandle,
+    c: tauri::State<'_, Ctx>,
+    from: String,
+    path: Option<String>,
+) -> Res<GameView> {
     let path = || path.clone().map(PathBuf::from).ok_or("Pick your disc first.");
     let from = match from.as_str() {
         "disc" => disc::From::Disc(path()?),
@@ -389,7 +405,8 @@ fn uninstall_main(args: &[String]) -> i32 {
     } else if quiet {
         true
     } else {
-        let q = format!("Remove TvC Ember from {}?\n\nThe shortcuts and the Apps & Features entry go too.", dir.display());
+        let q =
+            format!("Remove TvC Ember from {}?\n\nThe shortcuts and the Apps & Features entry go too.", dir.display());
         if !matches!(win::ask(title, &q, 1, true), win::Answer::Yes) {
             return 2;
         }
@@ -439,7 +456,10 @@ fn uninstall_run(args: &[String]) -> i32 {
     // The window's WebView may hold its folder a moment longer.
     for _ in 0..20 {
         r = core::uninstall(&dir, keep);
-        if r.is_ok() || !dir.exists() || !core::is_install(&dir) && r.as_ref().is_err_and(|e| e.contains("not a TvC Ember install")) {
+        if r.is_ok()
+            || !dir.exists()
+            || !core::is_install(&dir) && r.as_ref().is_err_and(|e| e.contains("not a TvC Ember install"))
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -482,10 +502,18 @@ fn say(line: &str) {
 fn cli_progress() -> Arc<dyn Fn(disc::Progress) + Send + Sync> {
     let last = Mutex::new(String::new());
     Arc::new(move |p: disc::Progress| {
-        let line = format!("[{}] {} {}", p.step, p.text, p.detail);
+        let time = match (p.elapsed, p.eta) {
+            (Some(e), Some(l)) => format!(" ({}, {:.0}%, {e:.0} s, about {l:.0} s left)", p.phase, p.fraction * 100.0),
+            (Some(e), None) => format!(" ({}, {:.0}%, {e:.0} s, estimating)", p.phase, p.fraction * 100.0),
+            _ => String::new(),
+        };
+        // The times change twice a second: a line when the step, the detail or the phase changes, or every 15 s.
+        let key = format!("[{}] {} {} {}", p.step, p.text, p.detail, p.phase);
+        let tick = p.elapsed.map(|e| (e / 15.0) as i64).unwrap_or(0);
+        let line = format!("{key}|{tick}");
         let mut l = last.lock().unwrap();
         if *l != line {
-            say(line.trim_end());
+            say(format!("[{}] {} {}{time}", p.step, p.text, p.detail).trim_end());
             *l = line;
         }
     })
