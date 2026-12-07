@@ -39,14 +39,28 @@ async function refresh() {
   render();
 }
 
-function render() {
+// The page is drawn as HTML; widths are set afterwards (the page's CSP allows no inline styles).
+function paint(html) {
   const v = $("#view");
-  if (working) return (v.innerHTML = progressView());
-  if (!ov.dir) return (v.innerHTML = installView());
-  if (panel === "portable") return (v.innerHTML = portableView());
-  if (panel === "restore") return (v.innerHTML = restoreView());
-  if (!ov.game || !ov.game.built) return (v.innerHTML = setupView());
-  v.innerHTML = homeView();
+  v.innerHTML = html;
+  v.querySelectorAll("[data-w]").forEach((e) => (e.style.width = e.dataset.w + "%"));
+}
+
+function render() {
+  document.body.classList.toggle("working", !!working);
+  if (working) return paint(progressView());
+  if (!ov.dir) return paint(installView());
+  if (panel === "portable") return paint(portableView());
+  if (panel === "restore") return paint(restoreView());
+  if (!ov.game || !ov.game.built) return paint(setupView());
+  paint(homeView());
+}
+
+// One card as TvC Stars' installer draws them: a label, the value, a line under it, actions on the right.
+function slot(label, value, sub, subClass, actions, extra) {
+  return `<div class="slot"><div class="txt"><div class="label">${label}</div>${value}
+      ${sub ? `<div class="sub ${subClass || ""}">${sub}</div>` : ""}</div>
+      ${actions ? `<div class="actions">${actions}</div>` : ""}</div>${extra || ""}`;
 }
 
 // ---------------------------------------------------------------- not installed yet
@@ -57,15 +71,14 @@ function installView() {
        <div class="row"><button class="btn primary" data-act="open-installed">Open it</button>
        <span class="muted small">or install this setup into a folder below (the same folder updates the program).</span></div></div>`
     : "";
-  return `${other}<div class="card"><h1>Install TvC Ember</h1>
-    <p class="muted">Online rollback netplay for Tatsunoko vs. Capcom, built on your PC from your own disc. Installs for your
-    Windows user only: no administrator rights needed.</p>
-    <div class="row"><input type="text" id="folder" class="grow" value="${esc(folder)}" spellcheck="false">
-      <button class="btn" data-act="browse-folder">Change…</button></div>
-    <label class="check"><input type="checkbox" id="desktop" ${desktop ? "checked" : ""}> Desktop shortcut (the Start menu always gets one)</label>
-    <p class="small muted">About 6 GB are needed there: the game data from your disc, the build tools and the build.</p>
+  return `${other}<div class="card">${slot("Install folder",
+      `<div class="value"><input type="text" id="folder" value="${esc(folder)}" spellcheck="false"></div>`,
+      "About 6 GB are needed there: the game data from your disc, the build tools and the build. For your Windows user only: no administrator rights needed.", "",
+      `<button class="btn" data-act="browse-folder">Change…</button>`)}
+    <label class="check"><input type="checkbox" id="desktop" ${desktop ? "checked" : ""}> Desktop shortcut (the Start menu always gets one)</label></div>
     ${errorNote()}
-    <div class="row"><button class="btn primary big" data-act="install">Install</button></div></div>`;
+    <div class="actions-row"><button class="btn primary big" data-act="install">INSTALL</button>
+      <span class="small muted">Online rollback netplay for Tatsunoko vs. Capcom, built on your PC from your own disc.<br>Next: choose your disc.</span></div>`;
 }
 
 // ---------------------------------------------------------------- choosing the disc
@@ -73,26 +86,36 @@ function installView() {
 function setupView() {
   const c = pick && pick.check;
   const ok = c && c.verdict === "ok";
-  const kept = ov.keptData
-    ? `<button class="pick ${pick && pick.from === "kept" ? "on" : ""}" data-act="pick-kept"><b>Use the game data in this folder</b>
-       <span class="small muted">${esc(ov.keptData)}, from an earlier setup. No disc needed.</span></button>` : "";
-  const found = installs.filter((i) => i.verdict === "ok").map((i, n) =>
-    `<button class="pick ${pick && pick.path === i.path ? "on" : ""}" data-act="pick-found" data-n="${n}"><b>TvC Stars install</b>
-     <span class="small muted">${esc(i.path)}${i.save ? " · its save is copied too" : ""}</span></button>`).join("");
-  let result = "";
-  if (c && pick.from !== "kept") result = `<div class="note ${ok ? "ok" : "err"}"><b>${ok ? "Your disc is the right one" : "This disc cannot be used"}</b>
-      <p class="muted">${esc(c.text)}</p><p class="small muted">${esc(c.path)}</p></div>`;
-  return `<div class="card"><h1>Set up the game from your disc</h1>
-    <p class="muted">TvC Ember needs your own <b>European (PAL) disc, STKP08</b>. The game is built on this PC from it;
-    nothing of the game is downloaded. The disc is checked before anything else.</p>
-    <div class="cols">
-      <button class="pick ${pick && pick.from === "disc" && !pick.folder ? "on" : ""}" data-act="pick-image"><b>Disc image</b><span class="small muted">${esc(ov.formats)}</span></button>
-      <button class="pick ${pick && pick.folder ? "on" : ""}" data-act="pick-folder"><b>Extracted disc</b><span class="small muted">the folder with sys and files</span></button>
-      <button class="pick" data-act="pick-install"><b>TvC Stars install</b><span class="small muted">its game data and save are only read</span></button>
-    </div>${kept}${found}${result}${errorNote()}
-    <div class="row"><button class="btn primary big" data-act="setup" ${ok || (pick && pick.from === "kept") ? "" : "disabled"}>Set up TvC Ember</button>
-      <span class="small muted">About 3 to 5 minutes the first time. Windows may ask for permission to install the Microsoft Visual C++ runtime.</span></div></div>
-    ${footerActions()}`;
+  const kept = pick && pick.from === "kept";
+  let value = `<div class="value hint">Choose your disc or drag it onto this window</div>`;
+  let sub = `${esc(ov.formats)}. Your own <b>European (PAL) disc, STKP08</b>. The game is not included.`;
+  let subClass = "";
+  if (kept) {
+    value = `<div class="value">The game data in this folder</div>`;
+    sub = `✓  ${esc(ov.keptData)}, from an earlier setup. No disc needed.`;
+    subClass = "ok";
+  } else if (c) {
+    value = `<div class="value" title="${esc(c.path)}">${esc(c.path)}</div>`;
+    sub = `${ok ? "✓" : "✕"}  ${esc(c.text)}`;
+    subClass = ok ? "ok" : "bad";
+  }
+  const others = [];
+  if (ov.keptData && !kept) others.push(`<button class="btn ghost" data-act="pick-kept">Use the game data already in this folder</button>`);
+  installs.filter((i) => i.verdict === "ok").forEach((i, n) => {
+    if (!(pick && pick.path === i.path)) others.push(`<button class="btn ghost" data-act="pick-found" data-n="${n}" title="${esc(i.path)}">TvC Stars install: ${esc(i.path)}${i.save ? " (its save too)" : ""}</button>`);
+  });
+  const game = `<div class="card drop-target">${slot("Your game", value, sub, subClass,
+      `<button class="btn" data-act="pick-image">Choose…</button>`,
+      `<div class="alt"><span class="small muted">Or:</span>
+        <button class="btn ghost" data-act="pick-folder">Extracted disc (the folder with sys and files)…</button>
+        <button class="btn ghost" data-act="pick-install">TvC Stars install (only read)…</button>${others.join("")}</div>`)}</div>`;
+  const where = `<div class="card">${slot("Folder", `<div class="value" title="${esc(ov.dir)}">${esc(ov.dir)}</div>`,
+      "TvC Ember is built here from your disc. Nothing of the game is downloaded; the disc is checked before anything else.", "",
+      `<button class="btn" data-act="open-folder">Open</button>`)}</div>`;
+  return `${game}${where}${errorNote()}
+    <div class="actions-row"><button class="btn primary big" data-act="setup" ${ok || kept ? "" : "disabled"}>SET UP</button>
+      <span class="small muted">About 3 to 5 minutes the first time.<br>Windows may ask to install the Microsoft Visual C++ runtime.</span></div>
+    ${toolRow()}`;
 }
 
 // ---------------------------------------------------------------- building
@@ -101,22 +124,21 @@ function progressView() {
   const p = prog || { step: 0, text: "Starting…", detail: "", fraction: -1 };
   const steps = ov.steps.map((s, i) => `<li class="${i < p.step ? "done" : i === p.step ? "now" : ""}"><span class="dot"></span>${esc(s)}</li>`).join("");
   const frac = p.overall != null && p.overall >= 0 ? p.overall : p.fraction;
-  const pct = frac >= 0 ? Math.round(frac * 100) : null;
-  let eta = "";
+  const pct = frac >= 0 ? Math.min(100, Math.round(frac * 100)) : null;
+  let time = "";
   if (p.elapsed != null) {
-    eta = `<div class="timing"><span>Elapsed <b>${fmtTime(p.elapsed)}</b></span>
-      <span>${p.eta == null || p.eta < 0 ? "estimating…" : `about <b>${Math.max(1, Math.ceil(p.eta / 60))} min</b> left`}</span>
-      ${pct != null ? `<span><b>${pct}%</b></span>` : ""}</div>`;
+    time = `Elapsed <b>${fmtTime(p.elapsed)}</b>   ·   ${p.eta == null || p.eta < 0 ? "estimating…" : `about <b>${Math.max(1, Math.ceil(p.eta / 60))} min</b> left`}   ·   `;
   }
   const vcNote = p.step === 3 && /permission/i.test(p.text)
     ? `<div class="note warn"><b>Windows asks for your permission</b><p class="muted">TvC Ember needs Microsoft's Visual C++ runtime.
        The installer is Microsoft's own (its signature is checked). Choose <b>Yes</b> in Windows' prompt to go on.</p></div>` : "";
-  return `<div class="card"><h1>${working === "update" ? "Updating TvC Ember" : "Setting up TvC Ember"}</h1>
-    <ul class="steps">${steps}</ul>
-    <div><b>${esc(p.phaseText || p.text)}</b></div>
-    <div class="meter ${pct == null ? "busy" : ""}"><i style="width:${pct ?? 30}%"></i></div>
-    ${eta}<div class="detail">${esc(p.detail)}</div>${vcNote}
-    <div class="row"><button class="btn" data-act="cancel">Cancel</button><button class="btn link" data-act="open-log">Open the build log</button></div></div>`;
+  return `<div class="card"><div class="label">${working === "update" ? "Updating TvC Ember" : "Setting up TvC Ember"}</div>
+    <div class="status"><span class="title">${esc(p.phaseText || p.text)}</span>${pct != null ? `<span class="pct">${pct} %</span>` : ""}</div>
+    <div class="meter ${pct == null ? "busy" : ""}"><i ${pct != null ? `data-w="${pct}"` : ""}></i></div>
+    <div class="detail">${esc(p.detail)}</div>
+    <div class="timing">${time}You can keep using the PC. Do not close this window.</div>
+    <ul class="steps">${steps}</ul></div>${vcNote}
+    <div class="actions-row"><button class="btn tall" data-act="cancel">Cancel</button><button class="btn link" data-act="open-log">Open the build log</button></div>`;
 }
 
 // ---------------------------------------------------------------- ready
@@ -124,16 +146,25 @@ function progressView() {
 function homeView() {
   const g = ov.game;
   const u = updates && updates.game;
-  const upd = u ? `<div class="card"><h2>Update available: ${esc(u.title || u.tag)}</h2>
+  let sub = "Checking for updates…", subClass = "";
+  if (updates) {
+    if (u) { sub = `A new version is available (${esc(u.title || u.tag)}). Press Update to install it.`; subClass = "new"; }
+    else sub = updates.latest ? "Up to date. Netplay on: rooms in Ember's menu (F10 or R3)." : "Netplay on: rooms in Ember's menu (F10 or R3).";
+    if (updates.note) sub += " " + esc(updates.note);
+  }
+  const installed = `<div class="card">${slot("Installed",
+      `<div class="value" title="${esc(ov.dir)}">TvC Ember ${esc(g.tag.replace(/^v/, ""))}   ·   disc ${esc(g.disc || "")}   ·   ${esc(ov.dir)}</div>`,
+      sub, subClass, `<button class="btn" data-act="open-folder">Open folder</button>`)}
+      ${vcText ? `<div class="note"><p class="muted">${esc(vcText)}</p></div>` : ""}</div>`;
+  const notes = u ? `<div class="card"><div class="label">What's new in ${esc(u.title || u.tag)}</div>
       <div class="notes">${esc(u.notes || "No notes.")}</div>
-      <div class="row"><button class="btn primary" data-act="update">Update</button>
-      <span class="small muted">Only TvC Ember's files are replaced unless the game's source or the build tools changed (then it builds again from the game data here; no disc needed). Your save and settings are kept.</span>
-      <button class="btn link" data-act="release-page">Release page</button></div></div>` : "";
-  return `<div class="card"><div class="play"><button class="btn primary big" data-act="play">PLAY</button>
-      <div><h2>TvC Ember ${esc(g.tag.replace(/^v/, ""))}</h2><p class="small muted">Netplay on: rooms in Ember's menu (F10 or R3). Disc ${esc(g.disc || "")}.</p>
-      <p class="small muted">${updates ? (u ? "" : updates.latest ? "Up to date." : "") : "Checking for updates…"}${updates && updates.note ? " " + esc(updates.note) : ""}</p></div></div>
-      ${errorNote()}${vcText ? `<div class="note"><p class="muted">${esc(vcText)}</p></div>` : ""}</div>
-    ${ov.tipSeen ? "" : TIP}${upd}${footerActions()}`;
+      <p class="small muted">Only TvC Ember's files are replaced unless the game's source or the build tools changed (then it builds again from the game data here; no disc needed). Your save and settings are kept.
+      <button class="btn link" data-act="release-page">Release page</button></p></div>` : "";
+  return `${installed}${errorNote()}
+    <div class="actions-row"><button class="btn primary big" data-act="play">PLAY</button>
+      ${u ? `<button class="btn primary tall" data-act="update">Update</button>` : `<button class="btn tall" data-act="check">Check for updates</button>`}
+      <button class="btn tall danger" data-act="uninstall">Uninstall</button></div>
+    ${ov.tipSeen ? "" : TIP}${notes}${toolRow(true)}`;
 }
 
 // ---------------------------------------------------------------- portable copies
@@ -145,7 +176,7 @@ function jobView(kind) {
   const warn = job.warnings.length
     ? `<div class="note warn"><b>Note${job.warnings.length > 1 ? "s" : ""}</b>${job.warnings.map((w) => `<p class="small muted">${esc(w)}</p>`).join("")}</div>` : "";
   if (job.running) {
-    return `<div><b>${esc(job.step || "Starting…")}</b></div><div class="meter busy"><i></i></div>
+    return `<div class="status"><span class="title">${esc(job.step || "Starting…")}</span></div><div class="meter busy"><i></i></div>
       <div class="detail">${esc(job.lines[job.lines.length - 1] || "")}</div>${warn}`;
   }
   if (job.error) return `<div class="note err"><b>That did not work</b><p class="muted">${esc(job.error)}</p></div>${warn}`;
@@ -165,42 +196,42 @@ function portableView() {
   const busy = job && job.running;
   const exists = job && job.kind === "portable" && job.error && /already exists/.test(job.error);
   const radio = (v, t) => `<label class="check"><input type="radio" name="psave" data-field="save" value="${v}" ${pf.save === v ? "checked" : ""} ${busy ? "disabled" : ""}> ${t}</label>`;
-  return `<div class="card"><h1>Create a portable copy</h1>
-    <p class="muted">One zip of your TvC Ember install that runs from any folder, to move the game to another PC. This is the
+  return `<div class="card"><div class="label">Create a portable copy</div>
+    <p class="muted small">One zip of your TvC Ember install that runs from any folder, to move the game to another PC. This is the
     <b>small version</b>: the six movies are cut to their first second (the copy's Restore-Movies, or <b>Restore movies</b> here,
-    puts them back). Everything else is the full game, and it plays online against normal installs.</p>
+    puts them back). Everything else is the full game, and it plays online against normal installs.</p></div>
     <div class="note tip"><b>Don't share it</b><p class="muted">${esc(ov.portableNote)} It holds the tvc.exe built from your
     disc and your disc's data. Your Ember ID is never in it.</p></div>
-    <div><b>Save the zip in</b></div>
-    <div class="row"><input type="text" id="pout" data-field="out" class="grow" value="${esc(pf.out)}" spellcheck="false" ${busy ? "disabled" : ""}>
-      <button class="btn" data-act="browse-pout" ${busy ? "disabled" : ""}>Change…</button></div>
-    <div><b>Put your save in the copy?</b></div>
-    <div class="row">${radio("yes", "Yes, with my save")}${radio("no", "No, the copy starts without a save")}</div>
-    ${errorNote()}${jobView("portable")}
-    <div class="row"><button class="btn primary" data-act="portable-run" ${busy || !pf.save || !pf.out.trim() ? "disabled" : ""}>Create portable copy</button>
-      ${exists ? `<button class="btn" data-act="portable-replace">Replace the existing zip</button>` : ""}
-      <button class="btn" data-act="panel-close" ${busy ? "disabled" : ""}>Back</button>
-      <span class="small muted">A few minutes; close the game first.</span></div></div>`;
+    <div class="card">${slot("Save the zip in",
+      `<div class="value"><input type="text" id="pout" data-field="out" value="${esc(pf.out)}" spellcheck="false" ${busy ? "disabled" : ""}></div>`,
+      "", "", `<button class="btn" data-act="browse-pout" ${busy ? "disabled" : ""}>Change…</button>`)}
+      <div class="label">Put your save in the copy?</div>
+      <div class="row">${radio("yes", "Yes, with my save")}${radio("no", "No, the copy starts without a save")}</div>
+      ${jobView("portable")}</div>
+    ${errorNote()}
+    <div class="actions-row"><button class="btn primary big" data-act="portable-run" ${busy || !pf.save || !pf.out.trim() ? "disabled" : ""}>CREATE COPY</button>
+      ${exists ? `<button class="btn tall" data-act="portable-replace">Replace the existing zip</button>` : ""}
+      <button class="btn tall" data-act="panel-close" ${busy ? "disabled" : ""}>Back</button>
+      <span class="small muted">A few minutes; close the game first.</span></div>`;
 }
 
 function restoreView() {
   const busy = job && job.running;
   const d = busy ? "disabled" : "";
-  return `<div class="card"><h1>Restore the movies of a portable copy</h1>
-    <p class="muted">A small portable copy has its six movies cut to one second. This puts the full movies back into it, each
-    checked against the original. Nothing else in the copy changes.</p>
-    <div><b>The portable copy</b> <span class="small muted">(the folder you unzipped it to)</span></div>
-    <div class="row"><input type="text" id="rcopy" data-field="copy" class="grow" value="${esc(pf.copy)}" spellcheck="false" ${d}>
-      <button class="btn" data-act="browse-rcopy" ${d}>Choose…</button></div>
-    <div><b>Where the full movies come from</b></div>
-    <div class="row"><input type="text" id="rfrom" data-field="from" class="grow" value="${esc(pf.from)}" spellcheck="false" ${d}>
-      <button class="btn" data-act="browse-rfrom-file" ${d}>Disc image or zip…</button>
-      <button class="btn" data-act="browse-rfrom-dir" ${d}>Folder…</button></div>
-    <p class="small muted">Your disc image (${esc(ov.formats)}), your extracted disc, a full TvC Ember install or a full portable
-    copy (.zip). The same disc (region) the copy was made from. A disc image is read with this install's build tools.</p>
-    ${errorNote()}${jobView("restore")}
-    <div class="row"><button class="btn primary" data-act="restore-run" ${busy || !pf.copy.trim() || !pf.from.trim() ? "disabled" : ""}>Restore movies</button>
-      <button class="btn" data-act="panel-close" ${d}>Back</button></div></div>`;
+  return `<div class="card"><div class="label">Restore the movies of a portable copy</div>
+    <p class="muted small">A small portable copy has its six movies cut to one second. This puts the full movies back into it, each
+    checked against the original. Nothing else in the copy changes.</p></div>
+    <div class="card">${slot("The portable copy (the folder you unzipped it to)",
+      `<div class="value"><input type="text" id="rcopy" data-field="copy" value="${esc(pf.copy)}" spellcheck="false" ${d}></div>`,
+      "", "", `<button class="btn" data-act="browse-rcopy" ${d}>Choose…</button>`)}</div>
+    <div class="card drop-target">${slot("Where the full movies come from",
+      `<div class="value"><input type="text" id="rfrom" data-field="from" value="${esc(pf.from)}" spellcheck="false" ${d}></div>`,
+      `Your disc image (${esc(ov.formats)}), your extracted disc, a full TvC Ember install or a full portable copy (.zip). The same disc (region) the copy was made from. A disc image is read with this install's build tools.`, "",
+      `<button class="btn" data-act="browse-rfrom-file" ${d}>Disc image or zip…</button><button class="btn" data-act="browse-rfrom-dir" ${d}>Folder…</button>`)}
+      ${jobView("restore")}</div>
+    ${errorNote()}
+    <div class="actions-row"><button class="btn primary big" data-act="restore-run" ${busy || !pf.copy.trim() || !pf.from.trim() ? "disabled" : ""}>RESTORE MOVIES</button>
+      <button class="btn tall" data-act="panel-close" ${d}>Back</button></div>`;
 }
 
 async function runJob(kind, call) {
@@ -216,17 +247,17 @@ async function runJob(kind, call) {
   }
 }
 
-function footerActions() {
-  return `<div class="row">
-    <button class="btn" data-act="check">Check for updates</button>
-    <button class="btn" data-act="repair-vc">Repair Visual C++ runtime</button>
-    <button class="btn" data-act="open-folder">Open folder</button>
-    ${ov.game ? `<button class="btn" data-act="rebuild">Set up from disc again</button>` : ""}
-    <span class="grow"></span>
-    ${ov.game && ov.game.built && ov.portableReady ? `<button class="btn" data-act="portable">Create portable copy</button>` : ""}
-    <button class="btn" data-act="restore">Restore movies</button>
-    <button class="btn danger" data-act="uninstall">Uninstall</button></div>
-    <p class="small muted">VC++ runtime: ${ov.vc.ok ? "installed" : "missing or older than 14.51"} ${esc(ov.vc.version || "")}${ov.vc.forcedMissing ? " (test: treated as missing)" : ""}</p>`;
+// The smaller actions, as the installer's ghost buttons, and the Visual C++ runtime's state.
+function toolRow(home) {
+  return `<div class="tools">
+    ${home ? "" : `<button class="btn ghost" data-act="check">Check for updates</button>`}
+    <button class="btn ghost" data-act="repair-vc">Repair Visual C++ runtime</button>
+    ${home ? "" : `<button class="btn ghost" data-act="open-folder">Open folder</button>`}
+    ${ov.game ? `<button class="btn ghost" data-act="rebuild">Set up from disc again</button>` : ""}
+    ${ov.game && ov.game.built && ov.portableReady ? `<button class="btn ghost" data-act="portable">Create portable copy</button>` : ""}
+    <button class="btn ghost" data-act="restore">Restore movies</button>
+    ${home ? "" : `<button class="btn ghost danger" data-act="uninstall">Uninstall</button>`}</div>
+    <p class="small muted">Visual C++ runtime: ${ov.vc.ok ? "installed" : "missing or older than 14.51"} ${esc(ov.vc.version || "")}${ov.vc.forcedMissing ? " (test: treated as missing)" : ""}</p>`;
 }
 
 function errorNote() {
@@ -434,18 +465,72 @@ T.event.listen("portable", (e) => {
 
 T.event.listen("progress", (e) => {
   prog = e.payload;
-  if (working) $("#view").innerHTML = progressView();
+  if (working) paint(progressView());
 });
 T.event.listen("vc", (e) => {
   vcText = e.payload[0] + (e.payload[1] ? " " + e.payload[1] : "");
   render();
 });
 
+// ---------------------------------------------------------------- a disc dropped onto the window (as TvC Stars' installer)
+
+// Where a drop goes: the disc while it is being chosen, the movies' source in Restore movies; nowhere else.
+function dropTarget() {
+  if (!ov || working || (job && job.running)) return null;
+  if (panel === "restore") return "restore";
+  if (!panel && ov.dir && (!ov.game || !ov.game.built)) return "disc";
+  return null;
+}
+
+async function dropped(paths) {
+  const where = dropTarget();
+  const path = paths && paths[0];
+  if (!where || !path) return;
+  lastError = null;
+  if (where === "restore") {
+    pf.from = path;
+    render();
+    return;
+  }
+  try {
+    await checkPick({ from: "disc", path });
+  } catch (e) {
+    lastError = errText(e);
+  }
+  render();
+}
+
+function dragShown(on) {
+  const show = on && !!dropTarget();
+  $("#drop").hidden = !show;
+  document.body.classList.toggle("dragging", show);
+}
+
+function onDrag(type, paths) {
+  if (type === "enter" || type === "over") dragShown(true);
+  else if (type === "leave") dragShown(false);
+  else if (type === "drop") { dragShown(false); dropped(paths); }
+}
+
+(() => {
+  const wv = T.webview && T.webview.getCurrentWebview && T.webview.getCurrentWebview();
+  if (wv && wv.onDragDropEvent) {
+    wv.onDragDropEvent((e) => onDrag(e.payload.type, e.payload.paths));
+  } else {
+    T.event.listen("tauri://drag-enter", () => onDrag("enter"));
+    T.event.listen("tauri://drag-over", () => onDrag("over"));
+    T.event.listen("tauri://drag-leave", () => onDrag("leave"));
+    T.event.listen("tauri://drag-drop", (e) => onDrag("drop", e.payload.paths));
+  }
+})();
+
 (async () => {
-  $("#foot").innerHTML = `<span>Unofficial fan project, not affiliated with CAPCOM, Tatsunoko Production or Nintendo.</span>
-    <span class="grow"></span><a data-act="issues">Report a problem</a>`;
+  $("#foot").innerHTML = `<span>Unofficial fan project, not affiliated with CAPCOM, Tatsunoko Production or Nintendo.<br>
+    No game files are included. Built on TvC Stars (MIT).</span>
+    <span class="grow"></span><button class="pill" data-act="issues">Report a problem</button>`;
   try {
     await refresh();
+    $("#drop span").textContent = `${ov.formats}, or the extracted disc's folder`;
     if (ov.dir && (!ov.game || !ov.game.built)) {
       installs = await invoke("find_installs");
       render();
