@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "Ember Games Launcher", "width": 1280, "height": 800, "minWidth": 1024, "minHeight": 640, "resizable": true }
+      { "title": "Ember Games Launcher", "width": 1180, "height": 650, "minWidth": 960, "minHeight": 560, "center": true, "resizable": true }
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost"
