@@ -1,0 +1,1075 @@
+//! Games built from the player's own disc (the catalog's `discGames`; TvC Ember is the first).
+//!
+//! There is no store copy to find. The player picks their disc (an ISO, RVZ or WBFS image, or the
+//! extracted data partition) or an install of the plain game made by its own installer, and the
+//! game is built on their PC:
+//!
+//! 1. the disc's ID is read from its header (or `sys/boot.bin`) and must be one the mod plays;
+//! 2. the mod's release package is downloaded: its installer (TvC Stars' installer with a command
+//!    line), the source to compile and the mod's own files. The toolchain is a separate asset of the
+//!    release, kept by its checksum, so a release that does not change it does not download it again;
+//! 3. the installer reads the disc, translates the game's code to C and compiles it
+//!    (`--prepare <disc> <folder>`), printing its progress as `@` lines (`parse_line`);
+//! 4. the mod's own files are copied over the built game folder.
+//!
+//! Nothing of the game is ever downloaded: the built exe is made from the player's disc, on their
+//! PC. An update builds again only when the source, the toolchain or the build options changed;
+//! otherwise it only copies the mod's new files.
+
+use crate::catalog::{Disc, Game};
+use crate::feed::Feed;
+use crate::install::{self, InstallError, Installed};
+use crate::releases::{self, Release};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+// ------------------------------------------------------------------ the disc
+
+/// What the player picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    /// A disc image (ISO, RVZ, WBFS).
+    Image,
+    /// An extracted data partition (sys/ and files/).
+    Folder,
+    /// An install of the plain game, made by its own installer.
+    Install,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Verdict {
+    /// A disc the mod plays.
+    Ok,
+    /// The game, but a disc the mod does not play (another region).
+    OtherDisc,
+    /// A Wii disc of another game.
+    NotGame,
+    /// Not a Wii disc image or an extracted disc.
+    NotDisc,
+    /// The file or folder cannot be read.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscCheck {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub id: Option<String>,
+    pub verdict: Verdict,
+    /// What to tell the player.
+    pub text: String,
+    /// The data partition (sys/, files/) of a folder or an install.
+    pub data: Option<PathBuf>,
+    /// An install that has a save (its nand folder).
+    pub save: bool,
+    /// The size of an image, in bytes.
+    pub size: u64,
+}
+
+/// The ID of a Wii disc image: plain ISO, RVZ/WIA (header at 0x58) or WBFS (at 0x200), checked by
+/// the Wii magic word. None: not a Wii disc image.
+pub fn image_id(head: &[u8]) -> Option<String> {
+    let o = if head.starts_with(b"RVZ\x01") || head.starts_with(b"WIA\x01") {
+        0x58
+    } else if head.starts_with(b"WBFS") {
+        0x200
+    } else {
+        0
+    };
+    let h = head.get(o..o + 0x20)?;
+    if h[0x18..0x1C] != [0x5D, 0x1C, 0x9E, 0xA3] {
+        return None;
+    }
+    let id = &h[..6];
+    id.iter().all(|b| b.is_ascii_alphanumeric()).then(|| String::from_utf8_lossy(id).into_owned())
+}
+
+/// The data partition in an extracted disc: the folder itself or its DATA folder (Dolphin's
+/// "Extract Entire Partition" and DolphinTool make either).
+pub fn data_of(folder: &Path) -> Option<PathBuf> {
+    [folder.to_path_buf(), folder.join("DATA")].into_iter().find(|d| d.join("sys/main.dol").is_file())
+}
+
+/// The ID in a data partition's sys/boot.bin.
+pub fn data_id(data: &Path) -> Option<String> {
+    let mut b = [0u8; 6];
+    std::fs::File::open(data.join("sys/boot.bin")).ok()?.read_exact(&mut b).ok()?;
+    b.iter().all(|c| c.is_ascii_alphanumeric()).then(|| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The data folder of a built game folder (`<game>/game/DATA`, or an older `juego/DATA`), with the
+/// name of the folder that holds it (and the save beside it).
+pub fn game_data(game_dir: &Path, data_dirs: &[String]) -> Option<(String, PathBuf)> {
+    data_dirs.iter().map(|d| (d.clone(), game_dir.join(d).join("DATA"))).find(|(_, p)| p.join("sys/main.dol").is_file())
+}
+
+/// An install of the plain game: the folder the player picked may be its install folder (which
+/// holds the game folder), the game folder itself, or its data folder's parent (game/, juego/).
+fn install_data(disc: &Disc, picked: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dirs = &disc.build.data_dirs;
+    let mut candidates = vec![picked.to_path_buf()];
+    if !disc.installs.game.is_empty() {
+        candidates.insert(0, picked.join(&disc.installs.game));
+    }
+    for game_dir in candidates {
+        if let Some((_, data)) = game_data(&game_dir, dirs) {
+            return Some((game_dir, data));
+        }
+    }
+    None
+}
+
+fn verdict(disc: &Disc, id: &str) -> (Verdict, String) {
+    if disc.ids.iter().any(|x| x == id) {
+        return (Verdict::Ok, format!("Tatsunoko vs. Capcom disc {id}: the one this mod plays."));
+    }
+    if let Some(text) = disc.other.get(id) {
+        return (Verdict::OtherDisc, text.clone());
+    }
+    let same_game = disc.ids.iter().any(|x| x.get(..3) == id.get(..3));
+    if same_game {
+        (
+            Verdict::OtherDisc,
+            format!("This version of the game ({id}) is not one this mod plays. It needs: {}.", disc.label),
+        )
+    } else {
+        (Verdict::NotGame, format!("This disc is {id}, another game. It needs: {}.", disc.label))
+    }
+}
+
+/// Reads what the player picked: a disc image, an extracted disc or an install of the plain game.
+/// Only reads; nothing is written.
+pub fn check(disc: &Disc, path: &Path) -> DiscCheck {
+    let mut c = DiscCheck {
+        path: path.to_path_buf(),
+        kind: Kind::Image,
+        id: None,
+        verdict: Verdict::Unreadable,
+        text: "The file cannot be read.".into(),
+        data: None,
+        save: false,
+        size: 0,
+    };
+    if path.is_dir() {
+        c.kind = Kind::Folder;
+        let found = match install_data(disc, path) {
+            Some((game_dir, data)) => {
+                c.kind = Kind::Install;
+                c.save = game_data(&game_dir, &disc.build.data_dirs)
+                    .is_some_and(|(d, _)| game_dir.join(d).join("nand").is_dir());
+                Some(data)
+            }
+            None => data_of(path),
+        };
+        let Some(data) = found else {
+            c.verdict = Verdict::NotDisc;
+            c.text = "No disc in this folder: pick the extracted data partition (the folder with sys and files) or a TvC Stars install.".into();
+            return c;
+        };
+        let Some(id) = data_id(&data) else { return c };
+        (c.verdict, c.text) = verdict(disc, &id);
+        (c.id, c.data) = (Some(id), Some(data));
+        return c;
+    }
+    let mut head = vec![0u8; 0x400];
+    let Ok(mut f) = std::fs::File::open(path) else { return c };
+    let n = f.read(&mut head).unwrap_or(0);
+    head.truncate(n);
+    c.size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    match image_id(&head) {
+        Some(id) => {
+            (c.verdict, c.text) = verdict(disc, &id);
+            c.id = Some(id);
+        }
+        None => {
+            c.verdict = Verdict::NotDisc;
+            c.text = "This is not a Wii disc image (ISO, RVZ or WBFS).".into();
+        }
+    }
+    c
+}
+
+/// Installs of the plain game the player already has (its installer's registry entry, its usual
+/// folders), with their disc: the data (and a first save) can come from there.
+pub fn find_installs(disc: &Disc) -> Vec<DiscCheck> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    if let Some((key, value)) = &disc.installs.registry {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        if let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(key) {
+            if let Ok(dir) = k.get_value::<String, _>(value) {
+                dirs.push(PathBuf::from(dir.trim().trim_matches('"')));
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        dirs.extend(disc.installs.folders.iter().filter_map(|f| f.strip_prefix("{home}/")).map(|r| home.join(r)));
+    }
+    let mut out: Vec<DiscCheck> = Vec::new();
+    for d in dirs {
+        if out.iter().any(|c| crate::steam::same_folder(&c.path, &d)) || install_data(disc, &d).is_none() {
+            continue;
+        }
+        out.push(check(disc, &d));
+    }
+    out
+}
+
+// ------------------------------------------------------------------ the installer's progress lines
+
+/// One line of the installer's command line mode (TvC Stars' docs/FORK.md, "Installer command line").
+#[derive(Debug, Clone, PartialEq)]
+pub enum Line {
+    /// `@tvcs <protocol> <installer version>`
+    Hello { protocol: u32, version: String },
+    /// `@disc <ID|-> <state> <text>`
+    Disc { id: Option<String>, state: String, text: String },
+    /// `@step <id> <text>`
+    Step { id: String, text: String },
+    /// `@progress <0..1|-1>`
+    Progress(f32),
+    /// `@detail <text>`
+    Detail(String),
+    /// `@log <file>`
+    Log(PathBuf),
+    /// `@done <game folder>`
+    Done(PathBuf),
+    /// `@error <code> <text>`
+    Error { code: String, text: String },
+}
+
+pub fn parse_line(line: &str) -> Option<Line> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let rest = line.strip_prefix('@')?;
+    let (kind, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let two = |s: &str| {
+        let (a, b) = s.split_once(' ').unwrap_or((s, ""));
+        (a.to_string(), b.to_string())
+    };
+    Some(match kind {
+        "tvcs" => {
+            let (p, v) = two(rest);
+            Line::Hello { protocol: p.parse().ok()?, version: v }
+        }
+        "disc" => {
+            let (id, rest) = two(rest);
+            let (state, text) = two(&rest);
+            Line::Disc { id: (id != "-").then_some(id), state, text }
+        }
+        "step" => {
+            let (id, text) = two(rest);
+            Line::Step { id, text }
+        }
+        "progress" => Line::Progress(rest.trim().parse().ok()?),
+        "detail" => Line::Detail(rest.to_string()),
+        "log" => Line::Log(PathBuf::from(rest)),
+        "done" => Line::Done(PathBuf::from(rest)),
+        "error" => {
+            let (code, text) = two(rest);
+            Line::Error { code, text }
+        }
+        _ => return None,
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BuildError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Install(#[from] InstallError),
+    #[error("{text}")]
+    Installer { code: String, text: String },
+    #[error("the build stopped without saying why (exit code {0}); see install.log in the mod folder")]
+    Silent(i32),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Other(String),
+}
+
+/// The running installer, so the build can be cancelled from another thread.
+#[derive(Default)]
+pub struct Running(Mutex<Option<std::process::Child>>, std::sync::atomic::AtomicBool);
+
+impl Running {
+    /// Stops the build: the installer and everything it started (its job object ends them).
+    pub fn cancel(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(c) = self.0.lock().unwrap().as_mut() {
+            let _ = c.kill();
+        }
+    }
+    fn cancelled(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// `--prepare`: what to build where.
+#[derive(Debug, Clone)]
+pub struct Prepare {
+    pub installer: PathBuf,
+    /// A disc image, an extracted data partition, or None for the data already in `dir`.
+    pub disc: Option<PathBuf>,
+    pub dir: PathBuf,
+    pub tools: PathBuf,
+    pub source: PathBuf,
+    pub cmake: Vec<String>,
+    pub disc_ids: Vec<String>,
+}
+
+impl Prepare {
+    pub fn args(&self) -> Vec<std::ffi::OsString> {
+        let mut a: Vec<std::ffi::OsString> = vec!["--prepare".into()];
+        a.push(self.disc.as_ref().map(|d| d.as_os_str().to_owned()).unwrap_or_else(|| "-".into()));
+        a.push(self.dir.as_os_str().to_owned());
+        a.extend([
+            "--tools".into(),
+            self.tools.as_os_str().to_owned(),
+            "--source".into(),
+            self.source.as_os_str().to_owned(),
+        ]);
+        for c in &self.cmake {
+            a.extend(["--cmake".into(), c.into()]);
+        }
+        if !self.disc_ids.is_empty() {
+            a.extend(["--disc-ids".into(), self.disc_ids.join(",").into()]);
+        }
+        // The build ends with the launcher: the installer watches this process.
+        a.extend(["--parent".into(), std::process::id().to_string().into()]);
+        a
+    }
+}
+
+/// Runs the installer and hands every line to `on`. The game folder when it worked.
+pub fn run_prepare(p: &Prepare, running: &Running, mut on: impl FnMut(&Line)) -> Result<PathBuf, BuildError> {
+    let mut cmd = std::process::Command::new(&p.installer);
+    cmd.args(p.args())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if running.cancelled() {
+        return Err(BuildError::Cancelled);
+    }
+    let mut child = cmd.spawn()?;
+    let out = child.stdout.take().expect("piped");
+    *running.0.lock().unwrap() = Some(child);
+    let (mut done, mut error, mut hello) = (None, None, false);
+    for line in std::io::BufReader::new(out).lines() {
+        let Ok(line) = line else { break };
+        let Some(l) = parse_line(&line) else { continue };
+        match &l {
+            Line::Hello { protocol, .. } => hello = *protocol == 1,
+            Line::Done(d) => done = Some(d.clone()),
+            Line::Error { code, text } => error = Some((code.clone(), text.clone())),
+            _ => {}
+        }
+        on(&l);
+    }
+    let status = running.0.lock().unwrap().take().map(|mut c| c.wait()).transpose()?;
+    if running.cancelled() {
+        return Err(BuildError::Cancelled);
+    }
+    if !hello {
+        return Err(BuildError::Other(
+            "the package's installer has no command line mode this launcher knows (protocol 1)".into(),
+        ));
+    }
+    match (status.map(|s| s.code().unwrap_or(-1)), done, error) {
+        (Some(0), Some(d), _) => Ok(d),
+        (_, _, Some((code, text))) => Err(BuildError::Installer { code, text }),
+        (code, _, _) => Err(BuildError::Silent(code.unwrap_or(-1))),
+    }
+}
+
+// ------------------------------------------------------------------ what a build was made from
+
+/// What a built game folder was made from. The same values again: no new build is needed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Built {
+    /// The disc the data is (STKP08).
+    pub disc: String,
+    /// Hash of the source tree that was compiled.
+    pub source: String,
+    /// sha256 of the toolchain asset.
+    pub tools: String,
+    /// The build options.
+    #[serde(default)]
+    pub cmake: Vec<String>,
+}
+
+/// The package's own build settings (`build.json` beside the source, optional).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageBuild {
+    /// -DNAME=value options every build of the release uses (netplay peers need identical builds).
+    #[serde(default)]
+    pub cmake: Vec<String>,
+}
+
+impl PackageBuild {
+    pub fn load(package: &Path) -> Result<PackageBuild, BuildError> {
+        let Ok(text) = std::fs::read_to_string(package.join("build.json")) else { return Ok(PackageBuild::default()) };
+        let b: PackageBuild = serde_json::from_str(&text).map_err(|e| BuildError::Other(format!("build.json: {e}")))?;
+        let ok = Regex::new(r"^-D[A-Za-z0-9_]+(:[A-Z]+)?=[^\x22\r\n]*$").unwrap();
+        if let Some(bad) = b.cmake.iter().find(|c| !ok.is_match(c)) {
+            return Err(BuildError::Other(format!("build.json: '{bad}' is not -DNAME=value")));
+        }
+        Ok(b)
+    }
+}
+
+/// A hash of every file under `dir` (relative path and content), in path order.
+pub fn tree_hash(dir: &Path) -> std::io::Result<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                walk(base, &e.path(), out)?;
+            } else {
+                out.push(e.path().strip_prefix(base).unwrap().to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files)?;
+    let key = |p: &PathBuf| p.to_string_lossy().replace('\\', "/");
+    files.sort_by_key(key);
+    let mut h = Sha256::new();
+    for f in &files {
+        h.update(key(f).as_bytes());
+        h.update([0]);
+        h.update(install::sha256_file(&dir.join(f))?.as_bytes());
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Whether the game folder must be built again for `now`.
+pub fn needs_build(before: Option<&Built>, now: &Built, game_dir: &Path, exe: &str) -> bool {
+    before != Some(now) || !game_dir.join(exe).is_file()
+}
+
+/// Copies the mod's own files over the built game folder. Returns how many were written.
+pub fn apply_overlay(from: &Path, to: &Path) -> std::io::Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            std::fs::create_dir_all(&target)?;
+            n += apply_overlay(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), &target)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Copies the save of an install of the plain game into the new game folder, when it has none yet.
+/// The original is only read.
+pub fn copy_first_save(disc: &Disc, install: &Path, game_dir: &Path) -> std::io::Result<bool> {
+    let Some((from_game, _)) = install_data(disc, install) else { return Ok(false) };
+    let Some((src_dir, _)) = game_data(&from_game, &disc.build.data_dirs) else { return Ok(false) };
+    let Some((dst_dir, _)) = game_data(game_dir, &disc.build.data_dirs) else { return Ok(false) };
+    let (src, dst) = (from_game.join(src_dir), game_dir.join(dst_dir));
+    if dst.join("nand").exists() || !src.join("nand").is_dir() {
+        return Ok(false);
+    }
+    for name in ["nand", "nand_online"] {
+        if src.join(name).is_dir() && !dst.join(name).exists() {
+            copy_tree(&src.join(name), &dst.join(name))?;
+        }
+    }
+    Ok(true)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Before an uninstall: the save (and the game's settings) go to `keep`, so removing the mod's
+/// folder never loses them. Returns the folder they went to, if there was anything.
+pub fn keep_save(game: &Game, dir: &Path, keep: &Path) -> std::io::Result<Option<PathBuf>> {
+    let Some(disc) = &game.disc else { return Ok(None) };
+    let game_dir = dir.join(&disc.build.game);
+    let Some((d, _)) = game_data(&game_dir, &disc.build.data_dirs) else { return Ok(None) };
+    let mut any = false;
+    for name in ["nand", "nand_online"] {
+        let from = game_dir.join(&d).join(name);
+        if from.is_dir() {
+            copy_tree(&from, &keep.join(name))?;
+            any = true;
+        }
+    }
+    if game_dir.join("tvc.ini").is_file() {
+        std::fs::create_dir_all(keep)?;
+        std::fs::copy(game_dir.join("tvc.ini"), keep.join("tvc.ini"))?;
+    }
+    Ok(any.then(|| keep.to_path_buf()))
+}
+
+// ------------------------------------------------------------------ starting the game
+
+/// How the game starts: its exe, arguments, working folder and environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaunchLine {
+    pub exe: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+pub fn launch_line(game: &Game, dir: &Path) -> Result<LaunchLine, String> {
+    let disc = game.disc.as_ref().ok_or("not a disc game")?;
+    let game_dir = dir.join(&disc.build.game);
+    let exe = dir.join(&game.module.launcher);
+    if !exe.is_file() {
+        return Err("the game is not built yet".into());
+    }
+    let (data_dir, _) =
+        game_data(&game_dir, &disc.build.data_dirs).ok_or("the game's disc data is missing; set it up again")?;
+    let data = format!("{data_dir}/DATA");
+    let sep = |s: String| if cfg!(windows) { s.replace('/', "\\") } else { s };
+    let args = disc.build.args.iter().map(|a| sep(a.replace("{data}", &data))).collect();
+    let env = disc.build.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    Ok(LaunchLine { exe, args, cwd: game_dir, env })
+}
+
+/// Starts the game; returns its process id.
+pub fn start(game: &Game, dir: &Path) -> Result<u32, String> {
+    let l = launch_line(game, dir)?;
+    let mut cmd = std::process::Command::new(l.exe);
+    cmd.args(l.args).current_dir(l.cwd).envs(l.env);
+    cmd.spawn().map(|c| c.id()).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ setting up and updating
+
+/// Where the build's data comes from.
+#[derive(Debug, Clone)]
+pub enum From {
+    /// A disc image or extracted disc the player picked.
+    Disc(PathBuf),
+    /// An install of the plain game: its data is copied, and its save when the mod has none yet.
+    Install(PathBuf),
+    /// The data already in the mod's folder (an update).
+    Kept,
+}
+
+/// Steps the page lists.
+pub const STEPS: [&str; 6] = [
+    "Check your disc",
+    "Download the mod",
+    "Download the build tools",
+    "Build the game from your disc",
+    "Add the mod's files",
+    "Done",
+];
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub step: usize,
+    /// The installer's own step, while it builds.
+    pub text: String,
+    pub detail: String,
+    /// 0..1, or -1 when it cannot be told.
+    pub fraction: f32,
+}
+
+/// What `setup` needs from the launcher.
+pub struct Setup<'a> {
+    pub http: &'a reqwest::Client,
+    pub feed: &'a Feed,
+    pub data: &'a Path,
+    pub game: &'a Game,
+    pub channel: String,
+    /// A release by tag (going back), else the newest.
+    pub tag: Option<String>,
+    pub previous: Option<Installed>,
+    pub from: From,
+    pub running: &'a Running,
+}
+
+/// The mod's folder: always the launcher's own (never the plain game's install).
+pub fn mod_dir(data: &Path, game: &Game) -> PathBuf {
+    data.join("mods").join(&game.module.folder)
+}
+
+/// Downloads a release asset into downloads/, checked against its checksum (kept when it already matches).
+async fn fetch(s: &Setup<'_>, r: &Release, mut on: impl FnMut(u64, u64)) -> Result<(PathBuf, String), BuildError> {
+    let want = install::expected_sha256(s.http, r).await?;
+    let file = s.data.join("downloads").join(&r.asset);
+    let have = file.is_file() && install::sha256_file(&file).map(|h| h == want).unwrap_or(false);
+    if !have {
+        install::download(s.http, r, &want, &file, |d, t| {
+            on(d, t);
+            !s.running.cancelled()
+        })
+        .await?;
+    }
+    Ok((file, want))
+}
+
+/// Unpacks a zip into `dir`, replacing what was there (a package holds no player files).
+fn unpack_fresh(zip: &Path, dir: &Path) -> Result<(), BuildError> {
+    let staged = dir.with_extension("new");
+    if staged.exists() {
+        std::fs::remove_dir_all(&staged)?;
+    }
+    if let Err(e) = install::extract(zip, &staged) {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(e.into());
+    }
+    let old = dir.with_extension("old");
+    if old.exists() {
+        std::fs::remove_dir_all(&old)?;
+    }
+    if dir.exists() {
+        std::fs::rename(dir, &old)?;
+    }
+    std::fs::rename(&staged, dir)?;
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// The toolchain, unpacked once per checksum in <data>/tools; older ones are removed.
+fn tools_dir(s: &Setup<'_>, zip: &Path, sha: &str) -> Result<PathBuf, BuildError> {
+    let root = s.data.join("tools");
+    let dir = root.join(format!("{}-{}", s.game.id, &sha[..16]));
+    if !dir.join(".complete").is_file() {
+        unpack_fresh(zip, &dir)?;
+        std::fs::write(dir.join(".complete"), sha)?;
+    }
+    for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&format!("{}-", s.game.id)) && e.path() != dir && !name.ends_with(".new") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    Ok(dir)
+}
+
+/// Sets the game up from the player's disc, or updates it. `on` gets the progress. Returns the
+/// record to keep. Nothing of the game is downloaded; the plain game's install and the player's disc
+/// are only read.
+pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Result<Installed, BuildError> {
+    let disc = s.game.disc.as_ref().ok_or_else(|| BuildError::Other("not a disc game".into()))?;
+    if !cfg!(windows) {
+        return Err(BuildError::Other(format!(
+            "{} is built with Windows tools; Linux is not supported yet",
+            s.game.module.name
+        )));
+    }
+    let say = |step: usize, text: &str, detail: String, fraction: f32| {
+        on(Progress { step, text: text.into(), detail, fraction });
+    };
+    let dir = s.previous.as_ref().map(|m| m.dir.clone()).unwrap_or_else(|| mod_dir(s.data, s.game));
+    let game_dir = dir.join(&disc.build.game);
+
+    // 1. The disc, before anything is downloaded.
+    say(0, STEPS[0], String::new(), -1.0);
+    let (source_path, install) = match &s.from {
+        From::Disc(p) => (Some(p.clone()), None),
+        From::Install(p) => (None, Some(p.clone())),
+        From::Kept => (None, None),
+    };
+    let disc_arg = match (&source_path, &install) {
+        (Some(p), _) => {
+            let c = check(disc, p);
+            if c.verdict != Verdict::Ok {
+                return Err(BuildError::Installer { code: "disc".into(), text: c.text });
+            }
+            Some(c.data.clone().unwrap_or_else(|| p.clone()))
+        }
+        (None, Some(p)) => {
+            let c = check(disc, p);
+            if c.verdict != Verdict::Ok || c.data.is_none() {
+                return Err(BuildError::Installer { code: "disc".into(), text: c.text });
+            }
+            c.data
+        }
+        (None, None) => {
+            let (_, data) = game_data(&game_dir, &disc.build.data_dirs).ok_or_else(|| {
+                BuildError::Other("the disc data is gone from the mod's folder: set it up from your disc again".into())
+            })?;
+            let id = data_id(&data).unwrap_or_default();
+            if !disc.ids.contains(&id) {
+                return Err(BuildError::Installer { code: "disc".into(), text: verdict(disc, &id).1 });
+            }
+            None
+        }
+    };
+
+    // 2. The package and the toolchain: the mod's own code only.
+    let ch = s.game.module.channel(&s.channel).ok_or_else(|| BuildError::Other("unknown channel".into()))?.clone();
+    let listing = s.feed.list(s.http, &ch.repo, false).await.map_err(|e| BuildError::Other(e.to_string()))?;
+    let release = match &s.tag {
+        None => releases::pick(&ch, &listing.releases),
+        Some(t) => releases::candidates(&ch, &listing.releases).into_iter().find(|r| &r.tag == t),
+    }
+    .ok_or_else(|| BuildError::Other(format!("no {} release with a package yet", ch.label)))?;
+    let tools_re = Regex::new(&disc.build.tools).map_err(|e| BuildError::Other(e.to_string()))?;
+    let tools_rel = listing
+        .releases
+        .iter()
+        .find(|r| r.tag_name == release.tag)
+        .and_then(|r| {
+            let a = r.assets.iter().find(|a| tools_re.is_match(&a.name))?;
+            let ch2 = crate::catalog::Channel { asset: format!("^{}$", regex::escape(&a.name)), ..ch.clone() };
+            releases::candidates(&ch2, std::slice::from_ref(r)).into_iter().next()
+        })
+        .ok_or_else(|| BuildError::Other(format!("release {} has no build tools", release.tag)))?;
+
+    say(1, STEPS[1], release.asset.clone(), 0.0);
+    let (pkg_zip, _) =
+        fetch(&s, &release, |d, t| say(1, STEPS[1], release.asset.clone(), d as f32 / t.max(1) as f32)).await?;
+    let package = dir.join("package");
+    unpack_fresh(&pkg_zip, &package)?;
+    let _ = std::fs::remove_file(&pkg_zip);
+    let installer = package.join(&disc.build.installer);
+    let source = package.join(&disc.build.source);
+    let overlay = package.join(&disc.build.overlay);
+    for (what, p) in [("installer", &installer), ("source", &source), ("mod files", &overlay)] {
+        if !p.exists() {
+            return Err(BuildError::Other(format!("the package has no {what} ({})", p.display())));
+        }
+    }
+    let pb = PackageBuild::load(&package)?;
+
+    say(2, STEPS[2], tools_rel.asset.clone(), 0.0);
+    let (tools_zip, tools_sha) =
+        fetch(&s, &tools_rel, |d, t| say(2, STEPS[2], tools_rel.asset.clone(), d as f32 / t.max(1) as f32)).await?;
+    let tools = tools_dir(&s, &tools_zip, &tools_sha)?;
+    let _ = std::fs::remove_file(&tools_zip);
+
+    // 3. Build, unless the same source, tools and options built the folder already (for the same disc).
+    let mut now = Built { disc: String::new(), source: tree_hash(&source)?, tools: tools_sha, cmake: pb.cmake.clone() };
+    let before = s.previous.as_ref().and_then(|m| m.build.clone());
+    let kept_disc = game_data(&game_dir, &disc.build.data_dirs).and_then(|(_, d)| data_id(&d)).unwrap_or_default();
+    now.disc = kept_disc.clone();
+    let exe_rel = Path::new(&s.game.module.launcher).strip_prefix(&disc.build.game).unwrap_or(Path::new("tvc.exe"));
+    let new_disc = disc_arg.is_some() && before.as_ref().is_none_or(|b| b.disc != kept_disc || kept_disc.is_empty());
+    if new_disc || needs_build(before.as_ref(), &now, &game_dir, &exe_rel.to_string_lossy()) {
+        let p = Prepare {
+            installer,
+            disc: disc_arg,
+            dir: dir.clone(),
+            tools,
+            source,
+            cmake: pb.cmake,
+            disc_ids: disc.ids.clone(),
+        };
+        let mut text = STEPS[3].to_string();
+        let mut fraction = -1.0f32;
+        let built = tokio::task::block_in_place(|| {
+            run_prepare(&p, s.running, |l| match l {
+                Line::Step { text: t, .. } => {
+                    text = t.clone();
+                    say(3, &text, String::new(), fraction);
+                }
+                Line::Progress(f) => {
+                    fraction = *f;
+                    say(3, &text, String::new(), fraction);
+                }
+                Line::Detail(d) => say(3, &text, d.clone(), fraction),
+                _ => {}
+            })
+        })?;
+        if !crate::steam::same_folder(&built, &game_dir) {
+            return Err(BuildError::Other(format!(
+                "the installer built into {}, not {}",
+                built.display(),
+                game_dir.display()
+            )));
+        }
+        now.disc = game_data(&game_dir, &disc.build.data_dirs).and_then(|(_, d)| data_id(&d)).unwrap_or_default();
+    } else {
+        say(3, "Already built from this source: nothing to compile", String::new(), 1.0);
+    }
+
+    // 4. The mod's own files, and a first save from the plain game's install.
+    say(4, STEPS[4], String::new(), -1.0);
+    apply_overlay(&overlay, &game_dir)?;
+    if let Some(i) = &install {
+        copy_first_save(disc, i, &game_dir)?;
+    }
+    say(5, STEPS[5], String::new(), 1.0);
+    let launcher = dir.join(&s.game.module.launcher);
+    Ok(Installed {
+        channel: s.channel.clone(),
+        tag: release.tag.clone(),
+        launcher_crc: crate::package::crc_of(&launcher).ok(),
+        dir,
+        installed_at: install::now(),
+        game_dir,
+        appid: 0,
+        steam_shortcut: s.previous.as_ref().is_some_and(|m| m.steam_shortcut),
+        adopted: false,
+        build: Some(now),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Catalog;
+
+    fn tvc() -> Game {
+        Catalog::bundled().game("tvc").unwrap().clone()
+    }
+
+    fn iso(id: &[u8; 6], at: usize, magic: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x400];
+        b[..magic.len()].copy_from_slice(magic);
+        b[at..at + 6].copy_from_slice(id);
+        b[at + 0x18..at + 0x1C].copy_from_slice(&[0x5D, 0x1C, 0x9E, 0xA3]);
+        b
+    }
+
+    #[test]
+    fn reads_the_id_of_every_image_kind() {
+        assert_eq!(image_id(&iso(b"STKP08", 0, b"")).as_deref(), Some("STKP08"));
+        assert_eq!(image_id(&iso(b"STKE08", 0x58, b"RVZ\x01")).as_deref(), Some("STKE08"));
+        assert_eq!(image_id(&iso(b"STKJ08", 0x58, b"WIA\x01")).as_deref(), Some("STKJ08"));
+        assert_eq!(image_id(&iso(b"RSBE01", 0x200, b"WBFS")).as_deref(), Some("RSBE01"));
+        let mut not_wii = iso(b"STKP08", 0, b"");
+        not_wii[0x18] = 0;
+        assert_eq!(image_id(&not_wii), None);
+        assert_eq!(image_id(b"short"), None);
+    }
+
+    fn data(dir: &Path, id: &str) {
+        std::fs::create_dir_all(dir.join("sys")).unwrap();
+        std::fs::write(dir.join("sys/main.dol"), "dol").unwrap();
+        std::fs::write(dir.join("sys/boot.bin"), format!("{id}rest")).unwrap();
+    }
+
+    #[test]
+    fn tells_the_right_disc_from_the_wrong_ones() {
+        let g = tvc();
+        let d = g.disc.as_ref().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let img = |name: &str, bytes: Vec<u8>| {
+            let p = t.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            check(d, &p)
+        };
+        let ok = img("pal.rvz", iso(b"STKP08", 0x58, b"RVZ\x01"));
+        assert_eq!((ok.verdict, ok.kind, ok.id.as_deref()), (Verdict::Ok, Kind::Image, Some("STKP08")));
+        let us = img("us.iso", iso(b"STKE08", 0, b""));
+        assert_eq!(us.verdict, Verdict::OtherDisc);
+        assert!(us.text.contains("North American"), "{}", us.text);
+        assert_eq!(img("other.wbfs", iso(b"RSBE01", 0x200, b"WBFS")).verdict, Verdict::NotGame);
+        assert_eq!(img("x.txt", b"hello".to_vec()).verdict, Verdict::NotDisc);
+        assert_eq!(check(d, &t.path().join("missing.iso")).verdict, Verdict::Unreadable);
+
+        // Extracted: the partition itself or its DATA folder.
+        data(&t.path().join("ex1"), "STKP08");
+        data(&t.path().join("ex2/DATA"), "STKJ08");
+        let a = check(d, &t.path().join("ex1"));
+        assert_eq!((a.kind, a.verdict, a.data.unwrap()), (Kind::Folder, Verdict::Ok, t.path().join("ex1")));
+        let b = check(d, &t.path().join("ex2"));
+        assert_eq!((b.kind, b.verdict), (Kind::Folder, Verdict::OtherDisc));
+        std::fs::create_dir_all(t.path().join("empty")).unwrap();
+        assert_eq!(check(d, &t.path().join("empty")).verdict, Verdict::NotDisc);
+    }
+
+    #[test]
+    fn finds_plain_installs_in_both_layouts() {
+        let g = tvc();
+        let d = g.disc.as_ref().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        // The new layout: <install>/TvC_Stars/game/DATA, picked as the install folder.
+        data(&t.path().join("new/TvC_Stars/game/DATA"), "STKP08");
+        std::fs::create_dir_all(t.path().join("new/TvC_Stars/game/nand")).unwrap();
+        let n = check(d, &t.path().join("new"));
+        assert_eq!((n.kind, n.verdict, n.save), (Kind::Install, Verdict::Ok, true));
+        // The old (Spanish) layout, picked as the game folder itself.
+        data(&t.path().join("old/TvC_Stars/juego/DATA"), "STKP08");
+        let o = check(d, &t.path().join("old/TvC_Stars"));
+        assert_eq!((o.kind, o.verdict, o.save), (Kind::Install, Verdict::Ok, false));
+        assert_eq!(o.data.unwrap(), t.path().join("old/TvC_Stars/juego/DATA"));
+    }
+
+    #[test]
+    fn first_save_is_copied_once_and_the_original_is_kept() {
+        let g = tvc();
+        let d = g.disc.as_ref().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let plain = t.path().join("plain");
+        data(&plain.join("TvC_Stars/juego/DATA"), "STKP08");
+        std::fs::create_dir_all(plain.join("TvC_Stars/juego/nand/title")).unwrap();
+        std::fs::write(plain.join("TvC_Stars/juego/nand/title/save.bin"), "mine").unwrap();
+        let ours = t.path().join("mod/TvC_Stars");
+        data(&ours.join("game/DATA"), "STKP08");
+        assert!(copy_first_save(d, &plain, &ours).unwrap());
+        assert_eq!(std::fs::read_to_string(ours.join("game/nand/title/save.bin")).unwrap(), "mine");
+        std::fs::write(ours.join("game/nand/title/save.bin"), "played since").unwrap();
+        assert!(!copy_first_save(d, &plain, &ours).unwrap());
+        assert_eq!(std::fs::read_to_string(ours.join("game/nand/title/save.bin")).unwrap(), "played since");
+        assert_eq!(std::fs::read_to_string(plain.join("TvC_Stars/juego/nand/title/save.bin")).unwrap(), "mine");
+
+        let keep = t.path().join("kept");
+        std::fs::write(ours.join("tvc.ini"), "[pads]").unwrap();
+        assert_eq!(keep_save(&g, &t.path().join("mod"), &keep).unwrap(), Some(keep.clone()));
+        assert_eq!(std::fs::read_to_string(keep.join("nand/title/save.bin")).unwrap(), "played since");
+        assert!(keep.join("tvc.ini").is_file());
+    }
+
+    #[test]
+    fn installer_lines() {
+        assert_eq!(parse_line("@tvcs 1 0.3.0"), Some(Line::Hello { protocol: 1, version: "0.3.0".into() }));
+        assert_eq!(
+            parse_line("@disc STKJ08 unsupported Version STKJ08 (Japan) is not supported"),
+            Some(Line::Disc {
+                id: Some("STKJ08".into()),
+                state: "unsupported".into(),
+                text: "Version STKJ08 (Japan) is not supported".into()
+            })
+        );
+        assert_eq!(
+            parse_line("@disc - not-wii Not a Wii disc").unwrap(),
+            Line::Disc { id: None, state: "not-wii".into(), text: "Not a Wii disc".into() }
+        );
+        assert_eq!(
+            parse_line("@step compile Compiling the PC version…\r"),
+            Some(Line::Step { id: "compile".into(), text: "Compiling the PC version…".into() })
+        );
+        assert_eq!(parse_line("@progress 0.513"), Some(Line::Progress(0.513)));
+        assert_eq!(parse_line("@progress -1"), Some(Line::Progress(-1.0)));
+        assert_eq!(parse_line(r"@done C:\x\TvC_Stars"), Some(Line::Done(PathBuf::from(r"C:\x\TvC_Stars"))));
+        assert_eq!(
+            parse_line("@error build Compiling failed."),
+            Some(Line::Error { code: "build".into(), text: "Compiling failed.".into() })
+        );
+        assert_eq!(parse_line("[12/400] clang"), None);
+        assert_eq!(parse_line("@progress x"), None);
+        assert_eq!(parse_line("@unknown thing"), None);
+    }
+
+    #[test]
+    fn prepare_arguments() {
+        let p = Prepare {
+            installer: "i.exe".into(),
+            disc: None,
+            dir: "D".into(),
+            tools: "T".into(),
+            source: "S".into(),
+            cmake: vec!["-DTVC_LTO=thin".into()],
+            disc_ids: vec!["STKP08".into()],
+        };
+        let a: Vec<String> = p.args().into_iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            &a[..12],
+            [
+                "--prepare",
+                "-",
+                "D",
+                "--tools",
+                "T",
+                "--source",
+                "S",
+                "--cmake",
+                "-DTVC_LTO=thin",
+                "--disc-ids",
+                "STKP08",
+                "--parent"
+            ]
+        );
+        assert_eq!(a[12], std::process::id().to_string());
+    }
+
+    #[test]
+    fn builds_again_only_when_something_changed() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("src/runtime")).unwrap();
+        std::fs::write(t.path().join("src/CMakeLists.txt"), "a").unwrap();
+        std::fs::write(t.path().join("src/runtime/x.c"), "b").unwrap();
+        let h1 = tree_hash(&t.path().join("src")).unwrap();
+        assert_eq!(h1, tree_hash(&t.path().join("src")).unwrap());
+        std::fs::write(t.path().join("src/runtime/x.c"), "c").unwrap();
+        let h2 = tree_hash(&t.path().join("src")).unwrap();
+        assert_ne!(h1, h2);
+
+        let game = t.path().join("TvC_Stars");
+        std::fs::create_dir_all(&game).unwrap();
+        let b = Built { disc: "STKP08".into(), source: h2.clone(), tools: "t".into(), cmake: vec![] };
+        assert!(needs_build(None, &b, &game, "tvc.exe"));
+        assert!(needs_build(Some(&b), &b, &game, "tvc.exe"), "no exe yet");
+        std::fs::write(game.join("tvc.exe"), "").unwrap();
+        assert!(!needs_build(Some(&b), &b, &game, "tvc.exe"));
+        let other_tools = Built { tools: "t2".into(), ..b.clone() };
+        assert!(needs_build(Some(&b), &other_tools, &game, "tvc.exe"));
+        let other_opts = Built { cmake: vec!["-DTVC_LTO=thin".into()], ..b.clone() };
+        assert!(needs_build(Some(&b), &other_opts, &game, "tvc.exe"));
+    }
+
+    #[test]
+    fn package_build_options_are_only_defines() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(PackageBuild::load(t.path()).unwrap().cmake.is_empty());
+        std::fs::write(t.path().join("build.json"), r#"{"cmake":["-DTVC_LTO=thin","-DTVC_MARCH:STRING=x86-64-v2"]}"#)
+            .unwrap();
+        assert_eq!(PackageBuild::load(t.path()).unwrap().cmake.len(), 2);
+        std::fs::write(t.path().join("build.json"), r#"{"cmake":["--trace"]}"#).unwrap();
+        assert!(PackageBuild::load(t.path()).is_err());
+        std::fs::write(t.path().join("build.json"), r#"{"cmake":["-DX=\"; calc"]}"#).unwrap();
+        assert!(PackageBuild::load(t.path()).is_err());
+    }
+
+    #[test]
+    fn launch_line_uses_the_data_folder_the_install_has() {
+        let g = tvc();
+        let t = tempfile::tempdir().unwrap();
+        assert!(launch_line(&g, t.path()).is_err());
+        data(&t.path().join("TvC_Stars/juego/DATA"), "STKP08");
+        std::fs::write(t.path().join("TvC_Stars/tvc.exe"), "").unwrap();
+        let LaunchLine { exe, args, cwd, env } = launch_line(&g, t.path()).unwrap();
+        assert_eq!(exe, t.path().join("TvC_Stars/tvc.exe"));
+        assert_eq!(cwd, t.path().join("TvC_Stars"));
+        let want = if cfg!(windows) { r"juego\DATA\sys" } else { "juego/DATA/sys" };
+        assert_eq!(args, [want]);
+        assert_eq!(env, [("TVC_EMBER_NET".to_string(), "1".to_string())]);
+        assert!(!env.iter().any(|(k, _)| k == "TVC_NOGPUPREF"), "a test-only switch never reaches players");
+    }
+
+    #[test]
+    fn overlay_replaces_the_mods_files_only() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, to) = (t.path().join("ember"), t.path().join("game"));
+        std::fs::create_dir_all(from.join("assets/brand")).unwrap();
+        std::fs::write(from.join("tvc_ember.dll"), "new").unwrap();
+        std::fs::write(from.join("assets/brand/a.png"), "png").unwrap();
+        std::fs::create_dir_all(to.join("game/nand")).unwrap();
+        std::fs::write(to.join("tvc_ember.dll"), "old").unwrap();
+        std::fs::write(to.join("game/nand/save"), "save").unwrap();
+        assert_eq!(apply_overlay(&from, &to).unwrap(), 2);
+        assert_eq!(std::fs::read_to_string(to.join("tvc_ember.dll")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(to.join("game/nand/save")).unwrap(), "save");
+    }
+}

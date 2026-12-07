@@ -40,6 +40,25 @@ pub struct GameStatus {
     pub changed_outside: bool,
     /// The game data the mod lines up, when the launcher checks it (SFxT).
     pub edition: Option<String>,
+    /// A game built from the player's own disc (TvC): what it needs and what is found.
+    pub disc: Option<DiscStatus>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscStatus {
+    /// The disc the player needs, in words.
+    pub label: String,
+    /// Disc IDs the mod plays.
+    pub ids: Vec<String>,
+    /// Installs of the plain game whose disc data can be used (only when the mod is not set up yet).
+    pub installs: Vec<crate::disc::DiscCheck>,
+    /// The built game folder.
+    pub game_dir: Option<PathBuf>,
+    /// The disc the built game is (from its data).
+    pub built_disc: Option<String>,
+    /// This system can build it (Windows).
+    pub supported: bool,
 }
 
 pub fn channel_for(game: &Game, state: &State) -> String {
@@ -51,6 +70,9 @@ pub fn channel_for(game: &Game, state: &State) -> String {
 }
 
 pub fn locate(game: &Game, state: &State, roots: &[PathBuf]) -> Option<GameInstall> {
+    if game.steam.is_empty() {
+        return None; // built from the player's disc: there is no store copy to find
+    }
     if let Some(dir) = state.manual_folders.get(&game.id) {
         if let Some(g) = steam::from_folder(dir, &game.steam) {
             return Some(g);
@@ -100,7 +122,22 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
                     (Some(root), Some(f)) => crate::launch::launch_option_ready(root, f.appid, &wrapper),
                     _ => false,
                 };
+            let disc = g.disc.as_ref().map(|d| {
+                let game_dir = installed.as_ref().map(|m| m.dir.join(&d.build.game));
+                DiscStatus {
+                    label: d.label.clone(),
+                    ids: d.ids.clone(),
+                    installs: if installed.is_none() { crate::disc::find_installs(d) } else { Vec::new() },
+                    built_disc: game_dir
+                        .as_ref()
+                        .and_then(|gd| crate::disc::game_data(gd, &d.build.data_dirs))
+                        .and_then(|(_, data)| crate::disc::data_id(&data)),
+                    game_dir,
+                    supported: cfg!(windows),
+                }
+            });
             GameStatus {
+                disc,
                 id: g.id.clone(),
                 name: g.name.clone(),
                 short: g.short.clone(),
@@ -114,7 +151,10 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
                         .and_then(|m| m.target_label())
                         .unwrap_or_else(|| e.label.clone())
                 }),
-                mod_dir: found.as_ref().map(|f| crate::launch::mod_dir(data, g, f)),
+                mod_dir: match &g.disc {
+                    Some(_) => Some(crate::disc::mod_dir(data, g)),
+                    None => found.as_ref().map(|f| crate::launch::mod_dir(data, g, f)),
+                },
                 version_label,
                 steam_entry: steam_root.is_some_and(|r| crate::shortcuts::present(r, &g.module.name)),
                 channel: channel_for(g, state),

@@ -132,6 +132,21 @@ pub fn api_url(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases?per_page=30")
 }
 
+/// The folder of test releases (EMBER_GAMES_RELEASES), for trying a package before it is published:
+/// `<owner>@<repo>.json` there is that repository's release list (GitHub's format), and its asset
+/// links are `local:<file in the folder>`. Without the variable such links are refused like any
+/// other host.
+pub fn local_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("EMBER_GAMES_RELEASES").filter(|d| !d.is_empty()).map(std::path::PathBuf::from)
+}
+
+/// The file a `local:` link names, inside the test release folder.
+pub fn local_file(url: &str) -> Option<std::path::PathBuf> {
+    let rel = url.strip_prefix("local:")?;
+    let ok = !rel.is_empty() && !rel.contains(':') && rel.split(['/', '\\']).all(|s| !s.is_empty() && s != "..");
+    ok.then(|| local_dir().map(|d| d.join(rel))).flatten()
+}
+
 /// Only GitHub's own hosts are ever downloaded from.
 pub fn allowed_url(url: &str) -> bool {
     [
@@ -247,5 +262,12 @@ mod tests {
         assert!(allowed_url("https://github.com/Ember-Netplay-Org/SFXT-Ember-Netplay/releases/download/v1/x.zip"));
         assert!(!allowed_url("http://github.com/x"));
         assert!(!allowed_url("https://github.com.evil.example/x"));
+        assert!(!allowed_url("local:x.zip"));
+        // Test releases only with EMBER_GAMES_RELEASES set (never in a test run) and only inside its folder.
+        if local_dir().is_none() {
+            assert_eq!(local_file("local:x.zip"), None);
+        }
+        assert_eq!(local_file("local:../x.zip"), None);
+        assert_eq!(local_file("local:C:/x.zip"), None);
     }
 }

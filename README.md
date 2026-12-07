@@ -3,6 +3,8 @@
 One app for the Ember netplay mods on Windows and Linux (Steam Deck included):
 
 - finds the games in every Steam library (USF4, SFxT, UMvC3, SFV), or in a folder you pick;
+- builds TvC Ember (Tatsunoko vs. Capcom, no store copy) on the PC from the player's own disc: only the mod's code and
+  its build tools are downloaded, never the game (see "Games built from your own disc");
 - downloads each mod from its GitHub releases, checks it against GitHub's sha256 and the published checksum file, and unpacks it into a folder of its own, never into the game's folder;
 - updates in place and keeps the files the mod wrote there (settings, logs);
 - finds copies installed without it (the mod's own setup, a zip added to Steam, a Steam Deck installer), and takes
@@ -73,6 +75,37 @@ and Community patch 1.2 have there instead. The catalog's `edition` block points
 
 The launcher ships no game files. `egl-check edition <manifest> <game folder> [full]` runs the check read-only.
 
+## Games built from your own disc (TvC)
+
+TvC Ember plays Tatsunoko vs. Capcom: Ultimate All-Stars, a Wii game with no store copy, through TvC Stars, a static
+recompilation: the game's code is translated to C and compiled into `tvc.exe`. That exe is made from the game, so it is
+never downloaded: the launcher builds it on the player's PC from their own disc. The catalog lists such games apart, in
+`discGames` (launchers from before them read only `games`, where every game has a Steam app), with a `disc` block: the
+disc IDs the mod plays (`STKP08`), what to say about the game's other discs, how the build is laid out, the game's
+arguments and environment, and where installs of the plain game are.
+
+- **Set up from your disc**: the player picks a disc image (ISO, RVZ, WBFS), an extracted disc (the folder with `sys`
+  and `files`) or an install of TvC Stars (found by its registry entry and usual folders, or picked; both the `game\`
+  and the older `juego\` layouts). The launcher reads the disc ID first and refuses another disc before downloading
+  anything. Then it downloads the mod's release package (TvC Stars' installer with a command line, the source to
+  compile, the mod's own files) and the build tools (a separate asset of the release, kept by checksum in `tools/`),
+  runs `installer --prepare <disc> <mod folder> --tools ... --source ...` and shows its `@step` / `@progress` lines,
+  then copies the mod's files over the built game folder. A TvC Stars install is only read: its data is copied, and
+  its save too when the mod has none yet. Cancel ends the installer and every compiler it started; so does closing the
+  launcher (`--parent`).
+- **Updates** build again only when the release's source, the build tools or its build options (`build.json`) differ
+  from what built the folder; otherwise only the mod's files are copied. The disc data stays in the mod folder, so an
+  update needs no disc.
+- **Play** starts `TvC_Stars\tvc.exe <data>\sys` from the game folder with the catalog's environment
+  (`TVC_EMBER_NET=1`).
+- **Uninstall** copies the save (`nand`, `nand_online`) and `tvc.ini` to `<data>/saves/<id>/<time>` first.
+- Windows only for now. Add to Steam and Check files are not offered for these games yet.
+
+`egl-check disc <game> [path]` shows what the launcher reads from a disc or install; `egl-check disc-setup <game>
+disc|install|kept [path]` runs the whole setup without the window. For tests, `EMBER_GAMES_DATA=<folder>` moves the
+launcher's data folder and `EMBER_GAMES_RELEASES=<folder>` serves release lists (`<owner>@<repo>.json`, GitHub's format)
+and `local:` assets from that folder instead of GitHub.
+
 ## How starting works
 
 - **Windows:** the mod's launcher runs from the mod's folder, with `--game <folder>` when the mod takes it.
@@ -113,6 +146,7 @@ crates/egl-core              all the logic, tested without a window
   logs.rs                    log bundles and the sent ledger
   pccheck/                   PC check: facts per OS, rules, the text report
   edition.rs                 SFxT game data: version check, patch from a pack, rollback
+  disc.rs                    games built from the player's disc (TvC): disc check, build, update, start
   examples/egl-check.rs      read-only checks against GitHub and this PC
 app/src-tauri                Tauri 2 shell (commands only)
 app/ui                       the page (plain HTML, CSS, JS)

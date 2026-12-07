@@ -53,6 +53,9 @@ pub struct Installed {
     /// checked it. Another value means something else changed the copy.
     #[serde(default)]
     pub launcher_crc: Option<u32>,
+    /// A game built from the player's disc: what it was built from (disc.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::disc::Built>,
 }
 
 /// Everything the launcher remembers, in <data>/state.json.
@@ -100,7 +103,11 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// The launcher's own folder: %LOCALAPPDATA%\EmberGames or ~/.local/share/ember-games.
+/// EMBER_GAMES_DATA names another one, for tests that must not touch the player's.
 pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("EMBER_GAMES_DATA").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join(if cfg!(windows) { "EmberGames" } else { "ember-games" })
 }
@@ -114,6 +121,9 @@ pub fn client() -> reqwest::Client {
 }
 
 pub async fn fetch_text(http: &reqwest::Client, url: &str) -> Result<String, InstallError> {
+    if let Some(p) = releases::local_file(url) {
+        return Ok(std::fs::read_to_string(p)?);
+    }
     if !releases::allowed_url(url) {
         return Err(InstallError::Host(url.into()));
     }
@@ -144,6 +154,21 @@ pub async fn download(
     dest: &Path,
     mut progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<(), InstallError> {
+    if let Some(src) = releases::local_file(&r.url) {
+        // A test release (EMBER_GAMES_RELEASES): copied, and checked like a download.
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let total = std::fs::metadata(&src)?.len();
+        std::fs::copy(&src, dest)?;
+        progress(total, total);
+        let got = sha256_file(dest)?;
+        if got != want {
+            let _ = std::fs::remove_file(dest);
+            return Err(InstallError::Checksum { got, want: want.into() });
+        }
+        return Ok(());
+    }
     if !releases::allowed_url(&r.url) {
         return Err(InstallError::Host(r.url.clone()));
     }

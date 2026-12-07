@@ -6,11 +6,13 @@
 use egl_core::catalog::Catalog;
 use egl_core::install::{self, Installed, State};
 use egl_core::{
-    decklayout, edition, existing, feed, launch, logs, package, pccheck, releases, shortcuts, status, steam, steamedit,
+    decklayout, disc, edition, existing, feed, launch, logs, package, pccheck, releases, shortcuts, status, steam,
+    steamedit,
 };
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -25,6 +27,8 @@ struct App {
     /// GitHub's release lists, kept between looks (see feed.rs).
     feed: feed::Feed,
     busy: Mutex<Vec<String>>,
+    /// Games being built from the player's disc, so a build can be cancelled.
+    building: Mutex<HashMap<String, Arc<disc::Running>>>,
 }
 
 impl App {
@@ -177,6 +181,9 @@ fn set_channel(app: tauri::State<App>, id: String, channel: String) -> Res<()> {
 #[tauri::command]
 fn set_folder(app: tauri::State<App>, id: String, folder: String) -> Res<steam::GameInstall> {
     let game = app.game(&id)?;
+    if game.steam.is_empty() {
+        return Err(format!("{} is built from your own disc: set it up from the disc instead", game.module.name));
+    }
     let found = steam::from_folder(Path::new(&folder), &game.steam)
         .ok_or_else(|| format!("{} is not in that folder", game.steam[0].exe))?;
     let mut s = app.state.lock().unwrap();
@@ -210,6 +217,10 @@ async fn install_mod(
     id: String,
     tag: Option<String>,
 ) -> Res<Installed> {
+    if app.game(&id)?.disc.is_some() {
+        // Update (or go back) from the disc data the mod's folder already has.
+        return disc_build(&window, &app, &id, disc::From::Kept, tag).await;
+    }
     {
         let mut busy = app.busy.lock().unwrap();
         if busy.contains(&id) {
@@ -277,9 +288,99 @@ async fn install_mod(
         appid: found.appid,
         steam_shortcut: previous.as_ref().is_some_and(|m| m.steam_shortcut),
         adopted: previous.as_ref().is_some_and(|m| m.adopted),
+        build: None,
     };
     app.remember(&id, rec.clone())?;
     Ok(rec)
+}
+
+// ------------------------------------------------------------ games built from the player's disc (TvC)
+
+/// What the player picked: the disc it is, whether the mod plays it. Only reads.
+#[tauri::command]
+async fn disc_check(app: tauri::State<'_, App>, id: String, path: String) -> Res<disc::DiscCheck> {
+    let game = app.game(&id)?;
+    let d = game.disc.ok_or("this game is not built from a disc")?;
+    tauri::async_runtime::spawn_blocking(move || disc::check(&d, Path::new(&path))).await.map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscProgress {
+    id: String,
+    #[serde(flatten)]
+    p: disc::Progress,
+}
+
+/// Sets the game up from the player's disc (`from` = "disc" with an image or extracted folder,
+/// "install" with an install of the plain game), or builds it again from the data it has ("kept").
+#[tauri::command]
+async fn disc_setup(
+    window: tauri::Window,
+    app: tauri::State<'_, App>,
+    id: String,
+    from: String,
+    path: Option<String>,
+) -> Res<Installed> {
+    let path = || path.clone().map(PathBuf::from).ok_or("pick your disc first");
+    let from = match from.as_str() {
+        "disc" => disc::From::Disc(path()?),
+        "install" => disc::From::Install(path()?),
+        "kept" => disc::From::Kept,
+        _ => return Err("unknown source".into()),
+    };
+    disc_build(&window, &app, &id, from, None).await
+}
+
+async fn disc_build(
+    window: &tauri::Window,
+    app: &App,
+    id: &str,
+    from: disc::From,
+    tag: Option<String>,
+) -> Res<Installed> {
+    {
+        let mut busy = app.busy.lock().unwrap();
+        if busy.iter().any(|b| b == id) {
+            return Err("already setting it up".into());
+        }
+        busy.push(id.to_string());
+    }
+    let _guard = BusyGuard(app, id.to_string());
+    let game = app.game(id)?;
+    let (previous, channel) = {
+        let s = app.state.lock().unwrap();
+        (s.mods.get(id).cloned(), status::channel_for(&game, &s))
+    };
+    let running = Arc::new(disc::Running::default());
+    app.building.lock().unwrap().insert(id.to_string(), running.clone());
+    let emit = |p: disc::Progress| {
+        let _ = window.emit("disc-progress", DiscProgress { id: id.to_string(), p });
+    };
+    let setup = disc::Setup {
+        http: &app.http,
+        feed: &app.feed,
+        data: &app.data,
+        game: &game,
+        channel,
+        tag,
+        previous,
+        from,
+        running: &running,
+    };
+    let result = disc::setup(setup, &emit).await;
+    app.building.lock().unwrap().remove(id);
+    let rec = result.map_err(|e| e.to_string())?;
+    app.remember(id, rec.clone())?;
+    Ok(rec)
+}
+
+/// Stops a build from the disc (the installer and the compilers it started).
+#[tauri::command]
+fn disc_cancel(app: tauri::State<App>, id: String) -> Res<()> {
+    let r = app.building.lock().unwrap().get(&id).cloned().ok_or("nothing is being built")?;
+    r.cancel();
+    Ok(())
 }
 
 /// GitHub's release list of every channel of the game, in catalog order.
@@ -333,6 +434,7 @@ async fn adopt_mod(app: tauri::State<'_, App>, id: String, dir: String) -> Res<I
         appid: found.appid,
         steam_shortcut: false,
         adopted: true,
+        build: None,
     };
     app.remember(&id, rec.clone())?;
     Ok(rec)
@@ -374,15 +476,26 @@ async fn check_mod(app: tauri::State<'_, App>, id: String) -> Res<CheckResult> {
     Ok(CheckResult { tag: Some(release.tag), channel: Some(channel), check: Some(check) })
 }
 
+/// Uninstalls (or forgets) the mod. A game built from the player's disc keeps its save: it is
+/// copied to <data>/saves/<id>/<time> first. Returns that folder when there was one.
 #[tauri::command]
-fn uninstall_mod(app: tauri::State<App>, id: String) -> Res<()> {
+fn uninstall_mod(app: tauri::State<App>, id: String) -> Res<Option<PathBuf>> {
     let rec = app.state.lock().unwrap().mods.get(&id).cloned().ok_or("not installed")?;
     let game = app.game(&id)?;
+    let mut kept = None;
     // A copy the launcher took over belongs to its own setup: it is only forgotten.
     if !rec.adopted {
         // Only a folder the launcher made and that holds the mod's launcher.
         if !rec.dir.join(&game.module.launcher).is_file() || !rec.dir.ends_with(&game.module.folder) {
             return Err("that folder does not look like the mod's; leaving it".into());
+        }
+        if app.building.lock().unwrap().contains_key(&id) {
+            return Err("it is being built; cancel that first".into());
+        }
+        if game.disc.is_some() {
+            let keep = app.data.join("saves").join(&id).join(install::now().to_string());
+            kept = disc::keep_save(&game, &rec.dir, &keep)
+                .map_err(|e| format!("the save could not be kept, nothing was removed: {e}"))?;
         }
         std::fs::remove_dir_all(&rec.dir).map_err(|e| e.to_string())?;
     }
@@ -390,7 +503,8 @@ fn uninstall_mod(app: tauri::State<App>, id: String) -> Res<()> {
     s.mods.remove(&id);
     let snapshot = s.clone();
     drop(s);
-    app.save(&snapshot)
+    app.save(&snapshot)?;
+    Ok(kept)
 }
 
 // ------------------------------------------------------------ game data (SFxT)
@@ -524,6 +638,14 @@ fn xlln_restore(app: tauri::State<App>, id: String) -> Res<String> {
 
 #[tauri::command]
 fn play(app: tauri::State<App>, id: String) -> Res<()> {
+    let game = app.game(&id)?;
+    if game.disc.is_some() {
+        let rec = app.state.lock().unwrap().mods.get(&id).cloned().ok_or("set it up from your disc first")?;
+        if app.building.lock().unwrap().contains_key(&id) {
+            return Err("it is still being built".into());
+        }
+        return disc::start(&game, &rec.dir).map(|_| ());
+    }
     let (game, found) = app.located(&id)?;
     let rec = app.state.lock().unwrap().mods.get(&id).cloned().ok_or("install the mod first")?;
     if !cfg!(windows) {
@@ -770,7 +892,10 @@ fn game_logs(app: &App, ids: &[String]) -> Vec<GameSet> {
         .map(|g| {
             let found = status::locate(g, &state, &roots);
             let rec = state.mods.get(&g.id);
-            let dir = rec.map(|m| m.dir.clone()).or_else(|| found.as_ref().map(|f| launch::mod_dir(&app.data, g, f)));
+            let dir = rec.map(|m| m.dir.clone()).or_else(|| match &g.disc {
+                Some(_) => Some(disc::mod_dir(&app.data, g)),
+                None => found.as_ref().map(|f| launch::mod_dir(&app.data, g, f)),
+            });
             let files = logs::find_logs(g, dir.as_deref(), found.as_ref());
             let info = logs::BundleGame {
                 id: g.id.clone(),
@@ -1015,7 +1140,12 @@ fn open_folder(app: tauri::State<App>, kind: String, id: Option<String>) -> Res<
         ("data", _) => app.data.clone(),
         ("logs", _) => logs::logs_dir(&app.data),
         ("mod", Some(id)) => app.state.lock().unwrap().mods.get(&id).map(|m| m.dir.clone()).ok_or("not installed")?,
+        // A game built from the disc: its built game folder (data, save, settings).
+        ("game", Some(id)) if app.game(&id)?.disc.is_some() => {
+            app.state.lock().unwrap().mods.get(&id).map(|m| m.game_dir.clone()).ok_or("not set up yet")?
+        }
         ("game", Some(id)) => app.located(&id)?.1.dir,
+        ("saves", Some(id)) => app.data.join("saves").join(id),
         _ => return Err("unknown folder".into()),
     };
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
@@ -1265,6 +1395,7 @@ fn main() {
             http: http.clone(),
             feed: feed::Feed::new(data.join("release-lists")),
             busy: Mutex::new(Vec::new()),
+            building: Mutex::new(HashMap::new()),
         })
         .setup(move |app| {
             #[cfg(windows)]
@@ -1301,6 +1432,9 @@ fn main() {
             set_channel,
             set_folder,
             install_mod,
+            disc_check,
+            disc_setup,
+            disc_cancel,
             adopt_mod,
             check_mod,
             uninstall_mod,

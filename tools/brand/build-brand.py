@@ -9,7 +9,10 @@ uses for a non-Steam shortcut, plus a 16-256 .ico. Each game's recolour is the o
   umvc3  red and blue channels swapped, so orange becomes cobalt and the cream a cool ivory (UMvC3's Theme.hxx)
   sfv    orange to SFV's gold and the warm greys to charcoal (SFV Ember's Band theme); SFV's own mark export
 
-  python tools/brand/build-brand.py --ember <SF4 Ember checkout> [--sfv-mark <sfv-ember-mark.png>] [--only usf4,...]
+  tvc    TvC Ember's own art, not recoloured: its mark and halftone backdrop (Comic Lemon on Indigo)
+
+  python tools/brand/build-brand.py --ember <SF4 Ember checkout> [--sfv-mark <sfv-ember-mark.png>]
+                                    [--tvc <TvC-Ember-Netplay checkout>] [--only usf4,...]
   python tools/brand/build-brand.py ... --check     rebuild in memory, fail when a checked-in file differs
 
 Output: app/ui/brand/<id>/<id>-ember-{icon,wide,portrait,hero,logo,mark}.png and <id>-ember.ico.
@@ -72,7 +75,32 @@ LOOKS = {
     # SFV's corners are square (Band theme); its tile is the theme's button charcoal.
     "sfv": dict(word="SFV", accent_at=2, map=sfv_map, accent=(221, 185, 97), light=(242, 221, 157),
                 ground=(47, 46, 42), text=(237, 236, 224), radius=0.04),
+    # TvC Ember has its own art ("Comic Lemon on Indigo", TvC-Ember-Netplay's scripts/brand/build-tvc-brand.py):
+    # its burst-and-bolt mark, drawn here at full size, and its halftone backdrop; square comic panels.
+    "tvc": dict(word="TvC", accent_at=1, map=identity, accent=(0xFF, 0xE0, 0x3A), light=(0xFF, 0xF0, 0x8A),
+                ground=(0x26, 0x2B, 0x4A), text=(0xEE, 0xF0, 0xFA), radius=0.04),
 }
+
+
+def tvc_mark(size):
+    """TvC Ember's mark (its build-tvc-brand.py draws it at 128 px): a 12-point lemon burst in an ink rim, a light
+    inner burst and an ink lightning bolt across it. The same shapes, scaled, supersampled 4x."""
+    import math
+    ss = 4
+    k = size * ss / 128
+
+    def burst(r_out, r_in, rot):
+        return [(64 * k + (r_out if i % 2 == 0 else r_in) * k * math.cos(rot + math.pi * i / 12),
+                 64 * k + (r_out if i % 2 == 0 else r_in) * k * math.sin(rot + math.pi * i / 12)) for i in range(24)]
+
+    big = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    d.polygon(burst(62, 44, -math.pi / 2), fill=(0x0E, 0x10, 0x20, 255))
+    d.polygon(burst(55, 38, -math.pi / 2), fill=(0xFF, 0xE0, 0x3A, 255))
+    d.polygon(burst(34, 26, -math.pi / 2 + math.pi / 12), fill=(0xFF, 0xF0, 0x8A, 255))
+    bolt = [(70, 18), (44, 70), (62, 70), (52, 110), (86, 54), (67, 54), (80, 18)]
+    d.polygon([(x * k, y * k) for x, y in bolt], fill=(0x0E, 0x10, 0x20, 255))
+    return big.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def recolour(image, fn):
@@ -150,9 +178,13 @@ def tile_icon(look, mark, size):
 
 
 def build(game, look, mark_src, background_src, font):
-    with Image.open(mark_src) as m, Image.open(background_src) as b:
-        mark = m.convert("RGBA") if game == "sfv" else recolour(m, look["map"])
-        background = recolour(b, look["map"])
+    if game == "tvc":
+        with Image.open(background_src) as b:
+            mark, background = tvc_mark(1024), b.convert("RGBA")
+    else:
+        with Image.open(mark_src) as m, Image.open(background_src) as b:
+            mark = m.convert("RGBA") if game == "sfv" else recolour(m, look["map"])
+            background = recolour(b, look["map"])
     mark = mark.crop(mark.getbbox())
     files = {}
     stem = f"{game}-ember"
@@ -217,18 +249,23 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--ember", required=True, type=Path, help="an SF4 Ember checkout (src/ui/ember.png, fonts, background)")
     p.add_argument("--sfv-mark", type=Path, help="SFV Ember's art/brand/sfv-ember-mark.png")
-    p.add_argument("--only", default=",".join(LOOKS))
+    p.add_argument("--tvc", type=Path, help="a TvC-Ember-Netplay checkout (assets/brand/tvc-ember-menu-background.png)")
+    p.add_argument("--only", default=None, help="games to build (default: all; tvc only with --tvc)")
     p.add_argument("--check", action="store_true")
     a = p.parse_args()
     mark_src = a.ember / "src/ui/ember.png"
     background_src = a.ember / "assets/brand/ember-menu-background.png"
     font = a.ember / "src/ui/fonts/Inter-SemiBold.ttf"
+    only = a.only or ",".join(g for g in LOOKS if g != "tvc" or a.tvc)
     problems = []
-    for game in a.only.split(","):
-        src = a.sfv_mark if game == "sfv" else mark_src
+    for game in only.split(","):
+        if game == "tvc":
+            src = background = a.tvc / "assets/brand/tvc-ember-menu-background.png" if a.tvc else None
+        else:
+            src, background = (a.sfv_mark if game == "sfv" else mark_src), background_src
         if src is None or not src.exists():
-            sys.exit(f"{game}: mark source missing ({src}); sfv needs --sfv-mark")
-        files = build(game, LOOKS[game], src, background_src, font)
+            sys.exit(f"{game}: art source missing ({src}); sfv needs --sfv-mark, tvc needs --tvc")
+        files = build(game, LOOKS[game], src, background, font)
         if a.check:
             problems += check(game, files)
             continue

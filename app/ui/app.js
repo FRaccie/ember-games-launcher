@@ -26,7 +26,21 @@ function errText(e) {
 
 // ---- status of one game ----
 
+// A game built on this PC from the player's own disc (TvC): no Steam copy to find.
+function discState(g) {
+  if (!g.disc.supported)
+    return { tone: "bad", chip: "Windows only for now", primary: "Set up from your disc", act: "none" };
+  if (!g.installed && g.disc.installs.some((c) => c.verdict === "ok"))
+    return { tone: "wait", chip: "TvC Stars found · set up from its disc", primary: "Set up from your disc", act: "disc" };
+  if (!g.installed) return { tone: "", chip: "Needs your own disc", primary: "Set up from your disc", act: "disc" };
+  const l = latest[g.id];
+  if (l && l.release && l.release.tag !== g.installed.tag)
+    return { tone: "wait", chip: "Update ready · " + l.release.tag, primary: "Update and play", act: "update" };
+  return { tone: "ok", chip: "Ready · " + g.installed.tag, primary: "Play", act: "play" };
+}
+
 function gameState(g) {
+  if (g.disc) return discState(g);
   if (!g.game) return { tone: "bad", chip: "Game not found", primary: "Find game folder", act: "find" };
   if (ov.platform === "linux" && !g.prefixReady)
     return { tone: "wait", chip: "Start the game once from Steam", primary: "Find game folder", act: "prefix" };
@@ -83,10 +97,51 @@ function row(k, v, action, data) {
   return `<div class="row"><span class="k">${esc(k)}</span><span class="v" title="${esc(v)}">${esc(v)}</span>${btn}</div>`;
 }
 
+// The selected game's own colours while the Library shows it (TvC has its own palette; the rest Ember's).
+function applyTheme() {
+  const lib = $("#view-library").classList.contains("on");
+  document.body.dataset.game = lib && sel ? sel : "";
+}
+
+function renderDiscDetail(g, s) {
+  const l = latest[g.id];
+  const d = g.disc;
+  const rows = [];
+  rows.push(row("Your disc", d.builtDisc ? d.builtDisc + " · its data is in the game folder" : d.label,
+    g.installed ? "Use another disc…" : "", 'data-do="disc"'));
+  if (d.gameDir) rows.push(row("Game folder", d.gameDir, "Open", 'data-folder="game"'));
+  const avail = !l ? "Checking…"
+    : l.release ? l.release.tag + heldNote(l.held)
+    : "Could not check: " + (l.held ? limitText(l.held) : l.error);
+  const have = g.installed ? g.installed.tag : "Not set up";
+  rows.push(row("Mod version", g.installed ? `${have} installed · newest ${avail}` : `${have} · newest ${avail}`, l && l.release ? "What changed" : "", 'data-do="notes"'));
+  rows.push(row("Channel", channelLabel(g), g.channels.length > 1 ? "‹ " + channelLabel(g) + " ›" : "", 'data-do="channel"'));
+  if (g.installed) rows.push(row("Mod folder", g.installed.dir, "Open", 'data-folder="mod"'));
+  rows.push(row("Runs with", d.supported ? "Windows, built on this PC from your disc" : "Windows (Linux is not supported yet)"));
+  let note = "";
+  if (!g.installed) note = `<div class="note">The game is not downloaded. ${esc(g.modName)} is built on this PC from your own disc: the launcher downloads only the mod and its build tools, then reads your disc and compiles the game. It needs: ${esc(d.label)}.</div>`;
+  const busy = installing || !d.supported;
+  $("#detail").innerHTML = `
+    <div class="hero"><img class="hero-art art" src="brand/${esc(g.id)}/${esc(g.id)}-ember-hero.png" alt=""><div>
+      <span class="chip ${s.tone}">${esc(s.chip)}</span>
+      <h1>${esc(g.name)}</h1><div class="rule"></div>
+      <p>${esc(g.modName)}${g.blurb ? " · " + esc(g.blurb) : ""}</p>
+    </div></div>
+    <div class="actions">
+      <button class="btn primary" data-do="${s.act}" ${busy ? "disabled" : ""}><span class="glyph">A</span>${esc(s.primary)}</button>
+      ${g.installed ? `<button class="btn" data-do="rebuild" ${installing ? "disabled" : ""}>Build again</button>` : ""}
+      <button class="btn ghost" data-do="options"><span class="glyph">Y</span>Game options</button>
+    </div>
+    ${note}
+    <div class="rows">${rows.join("")}</div>`;
+}
+
 function renderDetail() {
+  applyTheme();
   const g = ov.games.find((g) => g.id === sel);
   if (!g) { $("#detail").innerHTML = ""; return; }
   const s = gameState(g);
+  if (g.disc) return renderDiscDetail(g, s);
   const l = latest[g.id];
   const rows = [];
   rows.push(row("Game folder", g.game ? g.game.dir : "Not found in any Steam library", g.game ? "Change" : "Pick folder", 'data-do="find"'));
@@ -193,6 +248,7 @@ const STEPS = ["Read the catalog and pick the release", "Download the package", 
 
 async function install(id, thenPlay, tag) {
   const g = ov.games.find((g) => g.id === id);
+  if (g.disc) return discRun(id, "kept", null, thenPlay, tag);
   installing = id;
   renderDetail();
   openDialog(`
@@ -238,6 +294,111 @@ function onProgress(p) {
     $("#dl-bar").style.width = "100%";
     $("#dl-text").textContent = STEPS[p.step];
   }
+}
+
+// ---- a game built from the player's own disc (TvC) ----
+
+const DISC_STEPS = ["Check your disc", "Download the mod", "Download the build tools", "Build the game from your disc", "Add the mod's files", "Done"];
+const KIND = { image: "Disc image", folder: "Extracted disc", install: "TvC Stars install" };
+let discPick = null;   // { id, from: "disc" | "install", path, check }
+
+function discSetup(id) {
+  discPick = { id, from: null, path: null, check: null };
+  discDraw();
+}
+
+function discDraw() {
+  const g = ov.games.find((x) => x.id === discPick.id);
+  const p = discPick;
+  const installs = g.installed ? [] : g.disc.installs;
+  const picked = (path) => p.path && p.path === path;
+  const found = installs.length ? `<span class="eyebrow">Found on this PC</span><div class="stack">${installs.map((c, i) => `
+      <button class="pick ${picked(c.path) ? "on" : ""}" data-discinstall="${i}" ${c.verdict === "ok" ? "" : "disabled"}>
+        <span class="box" aria-hidden="true">${picked(c.path) ? "✓" : ""}</span>
+        <span class="txt"><span>TvC Stars · ${esc(c.id || "?")}${c.save ? " · with a save" : ""}</span><span class="where">${esc(c.path)}</span></span>
+        <span class="chip ${c.verdict === "ok" ? "ok" : "bad"}">${c.verdict === "ok" ? "Use its disc data" : "Other disc"}</span></button>`).join("")}</div>
+      <p class="muted">Its game data is copied (and its save, as a start); that install is only read, never changed.</p>` : "";
+  let result = "";
+  if (p.check) {
+    const c = p.check;
+    const what = `${KIND[c.kind] || "Disc"}${c.id ? " · " + c.id : ""}${c.size ? " · " + (c.size / 1073741824).toFixed(1) + " GB" : ""}`;
+    result = `<div class="note ${c.verdict === "ok" ? "ok" : "err"} stacked"><p><b>${esc(what)}</b></p><p class="muted">${esc(c.text)}</p><p class="muted">${esc(c.path)}</p></div>`;
+  }
+  const ok = p.check && p.check.verdict === "ok";
+  openDialog(`<span class="eyebrow">${esc(g.name)}</span>
+    <h1>${g.installed ? "Use another disc" : "Set up " + esc(g.modName)}</h1><div class="rule"></div>
+    <p class="muted">The game is not downloaded: it is built on this PC from your own disc. The launcher downloads only ${esc(g.modName)} and its build tools, then reads your disc and compiles the game into a folder of its own. It takes 10 to 20 minutes and about 6 GB of free space.</p>
+    <p>It needs: ${esc(g.disc.label)}.</p>
+    ${found}
+    <div class="actions"><button class="btn" data-discpick="image">Disc image…</button>
+      <button class="btn" data-discpick="folder">Folder…</button>
+      <span class="muted">A folder is an extracted disc (sys and files) or a TvC Stars install.</span></div>
+    ${result}
+    <div class="buttons"><button class="btn" data-close>Cancel</button>
+    <button class="btn primary" data-primary data-discgo ${ok ? "" : "disabled"}>Build</button></div>`);
+}
+
+async function discCheck(path, from) {
+  discPick.path = path;
+  discPick.from = from;
+  try { discPick.check = await invoke("disc_check", { id: discPick.id, path }); }
+  catch (e) { discPick.check = { verdict: "error", text: errText(e), path, kind: "image" }; }
+  // A folder that holds an install of the plain game is used as one (its data, and its save as a start).
+  if (discPick.check.kind === "install") discPick.from = "install";
+  discDraw();
+}
+
+async function discPickPath(kind) {
+  const path = await T.dialog.open(kind === "image"
+    ? { title: "Pick your disc image", filters: [{ name: "Wii disc", extensions: ["iso", "rvz", "wbfs", "wia"] }, { name: "All files", extensions: ["*"] }] }
+    : { directory: true, title: "Pick the extracted disc (sys and files) or a TvC Stars install" });
+  if (path) await discCheck(path, "disc");
+}
+
+async function discRun(id, from, path, thenPlay, tag) {
+  const g = ov.games.find((x) => x.id === id);
+  installing = id;
+  renderDetail();
+  openDialog(`<span class="eyebrow">${esc(g.name)}</span>
+    <h1>${from === "kept" ? "Updating" : "Setting up"} ${esc(g.modName)}</h1><div class="rule"></div>
+    <div><div class="muted" id="disc-text">Starting…</div><div class="disc-detail" id="disc-detail"></div></div>
+    <div class="bar" role="progressbar" aria-label="Progress"><div id="disc-bar"></div></div>
+    <ol class="steps">${DISC_STEPS.map((s, i) => `<li data-step="${i}"><span class="d"></span>${esc(s)}</li>`).join("")}</ol>
+    <p class="muted">Your disc${from === "install" ? " and the TvC Stars install are" : " is"} only read. Building again happens only when the mod's source or tools changed; your save and settings stay.</p>
+    <div class="buttons"><button class="btn ghost" data-disccancel="${esc(id)}">Cancel</button><button class="btn" data-close>Run in background</button></div>`);
+  try {
+    if (from === "kept") await invoke("install_mod", { id, tag: tag || null });
+    else await invoke("disc_setup", { id, from, path });
+    closeDialog();
+    toast(tag ? `${g.modName} ${tag} is ready. Update brings the newest back.` : g.modName + " is ready.");
+    await refresh();
+    if (thenPlay) await play(id);
+  } catch (e) {
+    const cancelled = errText(e) === "cancelled";
+    openDialog(`<span class="eyebrow">${esc(g.name)}</span><h1>${cancelled ? "Cancelled" : "Setup did not finish"}</h1><div class="rule"></div>
+      ${cancelled ? "" : `<div class="note err">${esc(errText(e))}</div>`}
+      <p class="muted">Only the launcher's own folder was written; your disc${from === "install" ? " and TvC Stars install" : ""} were only read. A version that was already set up is still there${from === "kept" ? "" : " unless the build replaced it"}.</p>
+      <div class="buttons"><button class="btn" data-close>Close</button>
+      ${from === "kept" ? `<button class="btn primary" data-primary data-retry="${esc(id)}" data-retrytag="${esc(tag || "")}">Try again</button>`
+        : `<button class="btn primary" data-primary data-do="disc">Pick the disc again</button>`}</div>`);
+  } finally {
+    installing = null;
+    renderDetail();
+  }
+}
+
+function onDiscProgress(p) {
+  if (!$("#disc-bar") || p.id !== installing) return;
+  document.querySelectorAll("ol.steps li").forEach((li) => {
+    const i = +li.dataset.step;
+    li.className = i < p.step ? "done" : i === p.step ? "now" : "";
+    li.querySelector(".d").textContent = i < p.step ? "✓" : i === p.step ? "•" : "";
+  });
+  const known = p.fraction >= 0;
+  $("#disc-bar").style.width = known ? Math.floor(Math.min(1, p.fraction) * 100) + "%" : "100%";
+  $("#disc-bar").style.opacity = known ? "1" : ".35";
+  $("#disc-text").textContent = (p.text || DISC_STEPS[p.step]) + (known && p.step !== 5 ? ` · ${Math.floor(p.fraction * 100)}%` : "");
+  if (p.detail || p.step !== 3) $("#disc-detail").textContent = p.detail || "";
 }
 
 async function play(id) {
@@ -341,8 +502,8 @@ function options(id) {
   openDialog(`<span class="eyebrow">${esc(g.name)}</span><h1>Game options</h1><div class="rule"></div>
     <div class="grid">
       ${g.installed ? `<button class="btn" data-folder="mod">Open mod folder</button>` : ""}
-      ${g.game ? `<button class="btn" data-folder="game">Open game folder</button>` : ""}
-      <button class="btn" data-do-dialog="find">Change game folder</button>
+      ${g.game || (g.disc && g.disc.gameDir) ? `<button class="btn" data-folder="game">Open game folder</button>` : ""}
+      ${g.disc ? (g.installed ? `<button class="btn" data-do-dialog="disc">Use another disc…</button>` : "") : `<button class="btn" data-do-dialog="find">Change game folder</button>`}
       ${g.installed ? `<button class="btn" data-bundle="${esc(id)}">Zip new logs</button>` : ""}
       ${g.installed ? `<button class="btn" data-back="${esc(id)}">Previous version…</button>` : ""}
       ${g.installed && id === "usf4" ? `<button class="btn" data-ecfg-open="${esc(id)}">Ember settings…</button>` : ""}
@@ -439,7 +600,9 @@ async function uninstall(id) {
     <p class="muted">The launcher forgets this copy and stops updating it. The folder stays as it is; remove it with its own uninstaller if you want it gone.</p>
     <div class="buttons"><button class="btn" data-close data-primary>Keep managing</button><button class="btn ghost" data-uninstall-yes="${esc(id)}">Stop managing</button></div>`);
   openDialog(`<span class="eyebrow">${esc(g.name)}</span><h1>Uninstall ${esc(g.modName)}?</h1><div class="rule"></div>
-    <p class="muted">Its folder is removed. The game itself and the mod's settings in your user folder stay.</p>
+    <p class="muted">${g.disc
+      ? "Its folder is removed: the game built from your disc and the copy of your disc's data in it. Your save and the game's settings are kept in the launcher's saves folder first. Your disc is not touched."
+      : "Its folder is removed. The game itself and the mod's settings in your user folder stay."}</p>
     <div class="buttons"><button class="btn" data-close data-primary>Keep it</button><button class="btn ghost" data-uninstall-yes="${esc(id)}">Uninstall</button></div>`);
 }
 
@@ -502,15 +665,16 @@ async function firstRun() {
   };
   const draw = () => openDialog(`
     <span class="eyebrow">Welcome</span>
-    <h1>We found ${found.length} of your ${ov.games.length} games</h1><div class="rule"></div>
+    <h1>We found ${found.length} of your ${ov.games.filter((g) => !g.disc).length} games</h1><div class="rule"></div>
     <p class="muted">Pick which Ember mods to set up. A mod that is already on this PC is taken over: the launcher updates that copy instead of installing a second one. You can change this later in the Library.</p>
     <div class="stack">
     ${ov.games.map((g) => {
       const can = g.game && !g.installed;
-      const chip = !g.game ? `<span class="chip bad">Not found</span>` : g.installed ? `<span class="chip wait">Already set up</span>`
+      const chip = g.disc ? `<span class="chip">${g.installed ? "Already set up" : "From your own disc · in the Library"}</span>`
+        : !g.game ? `<span class="chip bad">Not found</span>` : g.installed ? `<span class="chip wait">Already set up</span>`
         : g.existing.length ? `<span class="chip wait">Installed · ${esc(copyVersion(g.existing[0]))}</span>`
         : `<span class="chip ok">Found${g.versionLabel ? " · " + esc(g.versionLabel) : ""}</span>`;
-      const where = g.existing.length && !g.installed ? "Mod in " + g.existing[0].dir : g.game ? g.game.dir : "Not in any Steam library";
+      const where = g.disc ? "Built on this PC from your disc" : g.existing.length && !g.installed ? "Mod in " + g.existing[0].dir : g.game ? g.game.dir : "Not in any Steam library";
       return `<button class="pick ${picks.has(g.id) ? "on" : ""}" data-pick="${esc(g.id)}" ${can ? "" : "disabled"}>
         <span class="box" aria-hidden="true">${picks.has(g.id) ? "✓" : ""}</span>
         <span class="txt"><span>${esc(g.name)}</span><span class="where">${esc(where)}</span></span>${chip}</button>`;
@@ -717,6 +881,7 @@ async function deckLayoutDo(on) {
 function showTab(name) {
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + name));
+  applyTheme();
   if (name === "logs") renderLogs();
   const first = document.querySelector(".view.on button:not(:disabled)");
   if (first) first.focus();
@@ -782,8 +947,13 @@ document.addEventListener("click", async (ev) => {
   if (d.sendyes) return sendNow(d.sendyes);
   if (d.copy) return navigator.clipboard.writeText(d.copy).then(() => toast("Copied."), () => toast("Copy failed; select the code instead."));
   if (d.uninstall) return uninstall(d.uninstall);
-  if (d.uninstallYes) { closeDialog(); const was = ov.games.find((g) => g.id === d.uninstallYes); try { await invoke("uninstall_mod", { id: d.uninstallYes }); toast(was && was.installed && was.installed.adopted ? "The launcher no longer manages it." : "Uninstalled."); } catch (e) { toast(errText(e)); } return refresh(); }
+  if (d.uninstallYes) { closeDialog(); const was = ov.games.find((g) => g.id === d.uninstallYes); try { const kept = await invoke("uninstall_mod", { id: d.uninstallYes }); toast(was && was.installed && was.installed.adopted ? "The launcher no longer manages it." : kept ? "Uninstalled. Your save is kept in " + kept + "." : "Uninstalled."); } catch (e) { toast(errText(e)); } return refresh(); }
   if (d.doDialog === "find") { closeDialog(); return findFolder(sel); }
+  if (d.doDialog === "disc") { closeDialog(); return discSetup(sel); }
+  if (d.discpick) return discPickPath(d.discpick);
+  if (d.discinstall !== undefined) { const c = ov.games.find((g) => g.id === discPick.id).disc.installs[+d.discinstall]; return c && discCheck(c.path, "install"); }
+  if (d.discgo !== undefined) { const p = discPick; closeDialog(); return discRun(p.id, p.from, p.path); }
+  if (d.disccancel) { t.disabled = true; t.textContent = "Cancelling…"; return invoke("disc_cancel", { id: d.disccancel }).catch((e) => toast(errText(e))); }
   if (t.id === "rescan") { await refresh(); checkAll(true); return toast("Scanned again."); }
   if (t.id === "bundle-all") return bundle([]);
   if (t.id === "open-logs") return invoke("open_folder", { kind: "logs" });
@@ -801,6 +971,8 @@ document.addEventListener("click", async (ev) => {
     case "notes": return notes(sel);
     case "options": return options(sel);
     case "data": return dataCheck(sel, false);
+    case "disc": closeDialog(); return discSetup(sel);
+    case "rebuild": return discRun(sel, "kept", null, false, null);
   }
 });
 
@@ -1046,6 +1218,7 @@ function onLauncherProgress(p) {
 (async () => {
   T.event.listen("install-progress", (e) => onProgress(e.payload));
 T.event.listen("edition-progress", (e) => dataProgress(e.payload));
+  T.event.listen("disc-progress", (e) => onDiscProgress(e.payload));
   T.event.listen("catalog-updated", async () => { await refresh(); checkAll(); });
   T.event.listen("launcher-update-progress", (e) => onLauncherProgress(e.payload));
   checkLauncherUpdate();

@@ -240,6 +240,90 @@
       }
     }
   ],
+  "discGames": [
+    {
+      "id": "tvc",
+      "name": "Tatsunoko vs. Capcom: Ultimate All-Stars",
+      "short": "TvC",
+      "disc": {
+        "platform": "wii",
+        "ids": [
+          "STKP08"
+        ],
+        "other": {
+          "STKE08": "This is the North American disc (STKE08). TvC Ember plays the European (PAL) disc, STKP08, for now.",
+          "STKJ08": "This is the Japanese disc (STKJ08). TvC Ember plays the European (PAL) disc, STKP08, for now."
+        },
+        "label": "Your own European (PAL) disc of the game, STKP08: an ISO, RVZ or WBFS image, or its extracted data partition",
+        "build": {
+          "installer": "setup/tvcs-setup.exe",
+          "source": "source",
+          "overlay": "ember",
+          "tools": "^tvc-build-tools-[0-9][0-9a-z.-]*\\.zip$",
+          "game": "TvC_Stars",
+          "dataDirs": [
+            "game",
+            "juego"
+          ],
+          "args": [
+            "{data}/sys"
+          ],
+          "env": {
+            "TVC_EMBER_NET": "1"
+          }
+        },
+        "installs": {
+          "registry": [
+            "Software\\TvC Stars",
+            "InstallDir"
+          ],
+          "folders": [
+            "{home}/Games/TvC Stars",
+            "{home}/Juegos/TvC Stars"
+          ],
+          "game": "TvC_Stars"
+        }
+      },
+      "mod": {
+        "name": "TvC Ember Netplay",
+        "blurb": "Rollback rooms, built on your PC from your own disc",
+        "folder": "tvc-ember",
+        "launcher": "TvC_Stars/tvc.exe",
+        "gameArg": null,
+        "channels": [
+          {
+            "id": "nightly",
+            "label": "Nightly",
+            "repo": "FRaccie/TvC-Ember-Netplay",
+            "prerelease": true,
+            "tag": "^v\\d+\\.\\d+\\.\\d+(-[0-9a-z.]+)?$",
+            "asset": "^tvc-ember-[0-9][0-9a-z.-]*\\.zip$"
+          }
+        ],
+        "logs": [
+          {
+            "dir": "{mod}",
+            "files": [
+              "install.log"
+            ]
+          },
+          {
+            "dir": "{mod}/TvC_Stars",
+            "files": [
+              "*.log",
+              "tvcs-build.txt"
+            ]
+          },
+          {
+            "dir": "{mod}/TvC_Stars/TvCEmber",
+            "files": [
+              "*.log"
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "reports": {
     "url": "https://logs.fraccie.be/v1/logs",
     "note": "ember-logs (docs/LOG_UPLOADS.md): bundles are kept 90 days and read only by the Ember developers."

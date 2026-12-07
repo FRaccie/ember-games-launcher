@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod decklayout;
+pub mod disc;
 pub mod edition;
 pub mod embercfg;
 pub mod existing;

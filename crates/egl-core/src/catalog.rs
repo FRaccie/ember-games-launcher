@@ -4,20 +4,51 @@
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const SCHEMA: u32 = 1;
 pub const BUNDLED: &str = include_str!("../../../catalog/catalog.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "RawCatalog", into = "RawCatalog")]
 pub struct Catalog {
     pub schema: u32,
+    /// Every game: the Steam games, then the games built from the player's own disc.
     pub games: Vec<Game>,
-    #[serde(default)]
     pub reports: Reports,
     /// The servers the PC check measures the connection to.
-    #[serde(default, skip_serializing_if = "crate::pccheck::net::Targets::is_empty")]
     pub network: crate::pccheck::net::Targets,
+}
+
+/// The catalog as the file has it. Games built from the player's own disc are listed apart, in
+/// `discGames`: launchers from before them refuse a game without a Steam app, so they must not
+/// find one in `games`. They ignore the new list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCatalog {
+    schema: u32,
+    games: Vec<Game>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    disc_games: Vec<Game>,
+    #[serde(default)]
+    reports: Reports,
+    #[serde(default, skip_serializing_if = "crate::pccheck::net::Targets::is_empty")]
+    network: crate::pccheck::net::Targets,
+}
+
+impl From<RawCatalog> for Catalog {
+    fn from(r: RawCatalog) -> Catalog {
+        let mut games = r.games;
+        games.extend(r.disc_games);
+        Catalog { schema: r.schema, games, reports: r.reports, network: r.network }
+    }
+}
+
+impl From<Catalog> for RawCatalog {
+    fn from(c: Catalog) -> RawCatalog {
+        let (disc_games, games) = c.games.into_iter().partition(|g| g.disc.is_some());
+        RawCatalog { schema: c.schema, games, disc_games, reports: c.reports, network: c.network }
+    }
 }
 
 /// Where log bundles go. No url: bundles are only saved to disk.
@@ -36,10 +67,77 @@ pub struct Game {
     pub id: String,
     pub name: String,
     pub short: String,
-    /// Steam apps that are this game, the one most players use first.
+    /// Steam apps that are this game, the one most players use first. None for a game built from
+    /// the player's own disc.
+    #[serde(default)]
     pub steam: Vec<SteamApp>,
+    /// The game has no store copy: the player brings their own disc and the game is built from it
+    /// on their PC (TvC Ember). Only `discGames` in the file have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<Disc>,
     #[serde(rename = "mod")]
     pub module: Mod,
+}
+
+/// A game built on the player's PC from their own disc: a static recompilation (TvC Stars) whose
+/// installer reads the disc, translates the game's code to C and compiles it with the toolchain of
+/// the release. Nothing of the game is downloaded: the mod's package holds the source, the
+/// installer and the mod's own files, and the toolchain is a separate asset of the release.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Disc {
+    /// Console of the disc ("wii"): how its header is read.
+    pub platform: String,
+    /// Disc IDs the mod plays ("STKP08").
+    pub ids: Vec<String>,
+    /// Other discs of the game, by ID, with what to tell the player about them.
+    #[serde(default)]
+    pub other: BTreeMap<String, String>,
+    /// What the player needs, in words.
+    pub label: String,
+    pub build: DiscBuild,
+    /// Where installs of the plain game (by its own installer) are: their disc data can be used.
+    #[serde(default)]
+    pub installs: DiscInstalls,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscBuild {
+    /// The installer inside the mod's package, run with --prepare (disc.rs).
+    pub installer: String,
+    /// The source tree inside the package that is compiled.
+    pub source: String,
+    /// A folder inside the package copied over the built game folder (the mod's own files).
+    pub overlay: String,
+    /// The toolchain: an asset of the same release (pattern), kept by its checksum between releases.
+    pub tools: String,
+    /// The game folder the installer makes inside the mod folder.
+    pub game: String,
+    /// Folders in the game folder that hold the disc data and the save (<folder>/DATA,
+    /// <folder>/nand); the first is the one new installs get.
+    pub data_dirs: Vec<String>,
+    /// Arguments of the game exe; {data} is the data folder, relative to the game folder.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment the game starts with (only TVC_ names).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Installs of the plain game the launcher can take the disc data (and a first save) from.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscInstalls {
+    /// HKCU key and value that name an install folder.
+    #[serde(default)]
+    pub registry: Option<(String, String)>,
+    /// Usual install folders, starting with {home}/.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// The game folder inside an install folder.
+    #[serde(default)]
+    pub game: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -172,6 +270,50 @@ fn safe_relative(p: &str) -> bool {
         && p.split(['/', '\\']).all(|s| !s.is_empty() && s != "..")
 }
 
+/// What the game's own launch line and folders may hold: no quotes, line breaks or variables.
+fn plain_text(v: &str) -> bool {
+    !v.contains(['"', '\n', '\r', '%', '\0'])
+}
+
+fn check_disc(d: &Disc) -> Result<(), String> {
+    let id = |s: &String| s.len() == 6 && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if d.platform != "wii" {
+        return Err(format!("disc platform '{}' is not known", d.platform));
+    }
+    if d.ids.is_empty() || !d.ids.iter().chain(d.other.keys()).all(id) {
+        return Err("bad disc ids".into());
+    }
+    let b = &d.build;
+    let one = |f: &String| safe_relative(f) && !f.contains(['/', '\\']);
+    let paths_ok = [&b.installer, &b.source, &b.overlay].iter().all(|p| safe_relative(p))
+        && one(&b.game)
+        && !b.data_dirs.is_empty()
+        && b.data_dirs.iter().all(one)
+        && (d.installs.game.is_empty() || one(&d.installs.game));
+    if !paths_ok {
+        return Err("unsafe disc build paths".into());
+    }
+    Regex::new(&b.tools).map_err(|e| format!("bad tools pattern: {e}"))?;
+    let env_name = |k: &String| {
+        k.len() > 4
+            && k.starts_with("TVC_")
+            && k.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+    };
+    if !b.args.iter().all(|a| !a.is_empty() && plain_text(a))
+        || !b.env.iter().all(|(k, v)| env_name(k) && plain_text(v))
+    {
+        return Err("unsafe disc launch arguments or environment".into());
+    }
+    let folders_ok = d.installs.folders.iter().all(|f| f.strip_prefix("{home}/").is_some_and(safe_relative));
+    let reg_ok = d.installs.registry.as_ref().is_none_or(|(k, v)| {
+        k.starts_with("Software\\") && !k.contains("..") && plain_text(k) && !v.is_empty() && plain_text(v)
+    });
+    if !folders_ok || !reg_ok {
+        return Err("unsafe disc install hints".into());
+    }
+    Ok(())
+}
+
 impl Catalog {
     pub fn parse(text: &str) -> Result<Catalog, CatalogError> {
         let c: Catalog = serde_json::from_str(text)?;
@@ -184,8 +326,11 @@ impl Catalog {
             if !ids.insert(&g.id) || g.id.is_empty() || !g.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                 return bad(format!("game id '{}' is empty, repeated or not plain", g.id));
             }
-            if g.steam.is_empty() {
+            if g.steam.is_empty() && g.disc.is_none() {
                 return bad(format!("{}: no Steam app", g.id));
+            }
+            if let Err(m) = g.disc.as_ref().map_or(Ok(()), check_disc) {
+                return bad(format!("{}: {m}", g.id));
             }
             for a in &g.steam {
                 if !safe_relative(&a.exe) || a.folders.iter().any(|f| !safe_relative(f) || f.contains(['/', '\\'])) {
@@ -274,12 +419,68 @@ mod tests {
     fn bundled_catalog_is_valid_and_has_the_four_games() {
         let c = Catalog::bundled();
         let ids: Vec<_> = c.games.iter().map(|g| g.id.as_str()).collect();
-        assert_eq!(ids, ["usf4", "sfxt", "umvc3", "sfv"]);
+        assert_eq!(ids, ["usf4", "sfxt", "umvc3", "sfv", "tvc"]);
         let sfxt = c.game("sfxt").unwrap();
         assert_eq!(sfxt.steam.iter().map(|a| a.appid).collect::<Vec<_>>(), [55550, 209120]);
         assert_eq!(c.game("usf4").unwrap().module.channels.len(), 2);
         assert!(c.games.iter().all(|g| !g.module.logs.is_empty()));
-        assert!(c.games.iter().all(|g| g.module.existing.marker.is_some() && !g.module.existing.folders.is_empty()));
+        let steam_games = c.games.iter().filter(|g| g.disc.is_none());
+        assert!(steam_games
+            .into_iter()
+            .all(|g| g.module.existing.marker.is_some() && !g.module.existing.folders.is_empty()));
+        let tvc = c.game("tvc").unwrap();
+        let disc = tvc.disc.as_ref().unwrap();
+        assert!(tvc.steam.is_empty());
+        assert_eq!(disc.ids, ["STKP08"]);
+        assert!(disc.other.contains_key("STKE08") && disc.other.contains_key("STKJ08"));
+        assert!(tvc.module.launcher.starts_with(&format!("{}/", disc.build.game)));
+        // Players never get the test switches.
+        assert!(disc.build.env.keys().all(|k| k != "TVC_NOGPUPREF" && !k.starts_with("TVC_DET")));
+    }
+
+    #[test]
+    fn disc_games_stay_out_of_the_list_older_launchers_read() {
+        let text = serde_json::to_string(&Catalog::bundled()).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let ids = |k: &str| -> Vec<String> {
+            raw[k].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(ids("games"), ["usf4", "sfxt", "umvc3", "sfv"]);
+        assert_eq!(ids("discGames"), ["tvc"]);
+        // What a launcher from before disc games reads: every game has a Steam app.
+        assert!(raw["games"].as_array().unwrap().iter().all(|g| !g["steam"].as_array().unwrap().is_empty()));
+        assert_eq!(Catalog::parse(&text).unwrap(), Catalog::bundled());
+        // A catalog without discGames still reads.
+        let mut old = raw.clone();
+        old.as_object_mut().unwrap().remove("discGames");
+        assert_eq!(Catalog::parse(&old.to_string()).unwrap().games.len(), 4);
+    }
+
+    #[test]
+    fn refuses_unsafe_disc_games() {
+        let base = Catalog::bundled();
+        let i = base.games.iter().position(|g| g.id == "tvc").unwrap();
+        let bad = |f: &dyn Fn(&mut Disc)| {
+            let mut c = base.clone();
+            f(c.games[i].disc.as_mut().unwrap());
+            Catalog::parse(&serde_json::to_string(&c).unwrap()).is_err()
+        };
+        assert!(bad(&|d| d.build.installer = "../x.exe".into()));
+        assert!(bad(&|d| d.build.game = "a/b".into()));
+        assert!(bad(&|d| d.build.data_dirs.clear()));
+        assert!(bad(&|d| d.ids = vec!["stkp08".into()]));
+        assert!(bad(&|d| d.platform = "ps2".into()));
+        assert!(bad(&|d| d.build.tools = "(".into()));
+        assert!(bad(&|d| d.build.args = vec!["\"x\" & calc".into()]));
+        assert!(bad(&|d| {
+            d.build.env.insert("PATH".into(), "x".into());
+        }));
+        assert!(bad(&|d| d.installs.folders = vec!["C:/x".into()]));
+        assert!(bad(&|d| d.installs.registry = Some(("..\\Run".into(), "x".into()))));
+        // Without a disc block a game still needs a Steam app.
+        let mut c = base.clone();
+        c.games[i].disc = None;
+        assert!(Catalog::parse(&serde_json::to_string(&c).unwrap()).is_err());
     }
 
     #[test]

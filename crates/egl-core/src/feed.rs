@@ -90,6 +90,12 @@ impl Feed {
 
     /// `again`: ask GitHub even when the kept list is fresh (the player asked for a new look).
     pub async fn list(&self, http: &reqwest::Client, repo: &str, again: bool) -> Result<Listing, FeedError> {
+        if let Some(dir) = releases::local_dir() {
+            let file = dir.join(format!("{}.json", repo.replace('/', "@")));
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return Ok(Listing { releases: serde_json::from_str(&text)?, fetched: install::now(), refused: None });
+            }
+        }
         let url = releases::api_url(repo);
         if !releases::allowed_url(&url) {
             return Err(InstallError::Host(url).into());

@@ -4,14 +4,17 @@
 //!   egl-check pc [game]  the PC check text (as it goes into a bundle) for this PC and a game
 //!   egl-check pc-fix <game> <fix> / pc-undo <game> <fix> / pc-fixes   the PC check's fix buttons
 //!   egl-check unpack     install_zip on a real package (writes only <dest>)
+//!   egl-check disc <game> [path]   a disc, extracted disc or plain-game install as the launcher reads it
+//!   egl-check disc-setup <game> disc|install|kept [path]   set up / update a game built from the disc
+//!                        (writes into the launcher's data folder: use EMBER_GAMES_DATA for tests)
 //!   egl-check identify <game> <dir> [cache]
 //!                        which release a copy is (GitHub, range requests) and how its files compare
-//! Nothing is written or installed.
+//! Nothing is written or installed, apart from what unpack and disc-setup say.
 
 use egl_core::catalog::Catalog;
-use egl_core::{existing, install, logs, releases, status, steam};
+use egl_core::{disc, existing, install, logs, releases, status, steam};
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main]
 async fn main() {
     let catalog = Catalog::bundled();
     match std::env::args().nth(1).as_deref() {
@@ -335,6 +338,99 @@ async fn main() {
                 Err(e) => println!("failed: {e}"),
             }
         }
-        _ => eprintln!("usage: egl-check releases|scan|unpack <zip> <dest> <launcher>"),
+        Some("disc") => {
+            // egl-check disc <game> <path>: what the launcher reads from a disc image, extracted disc or
+            // install of the plain game (only reads), and the plain-game installs it finds on this PC.
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            let Some(d) = a.first().and_then(|id| catalog.game(id)).and_then(|g| g.disc.clone()) else {
+                eprintln!("usage: egl-check disc <game> [path]");
+                std::process::exit(2);
+            };
+            if let Some(p) = a.get(1) {
+                println!("{}", serde_json::to_string_pretty(&disc::check(&d, std::path::Path::new(p))).unwrap());
+            }
+            for c in disc::find_installs(&d) {
+                println!("install found: {} {:?} {:?} save={}", c.path.display(), c.id, c.verdict, c.save);
+            }
+        }
+        Some("disc-play") => {
+            // egl-check disc-play <game>: starts the set-up game as the Play button does; prints its process id.
+            let id = std::env::args().nth(2).unwrap_or_default();
+            let state = install::State::load(&install::data_dir().join("state.json"));
+            let (Some(game), Some(rec)) = (catalog.game(&id), state.mods.get(&id)) else {
+                eprintln!("usage: egl-check disc-play <game> (set up first)");
+                std::process::exit(2);
+            };
+            println!("starts as {:?}", disc::launch_line(game, &rec.dir));
+            match disc::start(game, &rec.dir) {
+                Ok(pid) => println!("pid {pid}"),
+                Err(e) => {
+                    println!("failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("disc-setup") => {
+            // egl-check disc-setup <game> disc|install|kept [path]: the launcher's own setup and update of a
+            // game built from the player's disc, without the window. Writes only into the launcher's data
+            // folder (EMBER_GAMES_DATA for tests) and records the result in its state.json, as the app does.
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            let (Some(game), Some(kind)) = (a.first().and_then(|id| catalog.game(id)), a.get(1)) else {
+                eprintln!("usage: egl-check disc-setup <game> disc|install|kept [path]");
+                std::process::exit(2);
+            };
+            let path = || std::path::PathBuf::from(a.get(2).expect("path"));
+            let from = match kind.as_str() {
+                "disc" => disc::From::Disc(path()),
+                "install" => disc::From::Install(path()),
+                _ => disc::From::Kept,
+            };
+            let data = install::data_dir();
+            let state_file = data.join("state.json");
+            let mut state = install::State::load(&state_file);
+            let http = install::client();
+            let feed = egl_core::feed::Feed::new(data.join("release-lists"));
+            let running = disc::Running::default();
+            let last = std::sync::Mutex::new((usize::MAX, String::new()));
+            let on = |p: disc::Progress| {
+                let mut l = last.lock().unwrap();
+                if l.0 != p.step || l.1 != p.text {
+                    println!("[{}] {} {}", p.step, p.text, if p.detail.is_empty() { "" } else { &p.detail });
+                    *l = (p.step, p.text.clone());
+                }
+            };
+            let started = std::time::Instant::now();
+            let setup = disc::Setup {
+                http: &http,
+                feed: &feed,
+                data: &data,
+                game,
+                channel: status::channel_for(game, &state),
+                tag: None,
+                previous: state.mods.get(&game.id).cloned(),
+                from,
+                running: &running,
+            };
+            match disc::setup(setup, &on).await {
+                Ok(rec) => {
+                    println!(
+                        "ok in {:.0} s: {} {} in {}",
+                        started.elapsed().as_secs_f64(),
+                        game.id,
+                        rec.tag,
+                        rec.dir.display()
+                    );
+                    println!("built from {:?}", rec.build);
+                    println!("starts as {:?}", disc::launch_line(game, &rec.dir));
+                    state.mods.insert(game.id.clone(), rec);
+                    state.save(&state_file).expect("state");
+                }
+                Err(e) => {
+                    println!("failed after {:.0} s: {e}", started.elapsed().as_secs_f64());
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => eprintln!("usage: egl-check releases|scan|disc|disc-setup|unpack <zip> <dest> <launcher>"),
     }
 }
