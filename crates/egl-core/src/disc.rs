@@ -793,7 +793,16 @@ pub struct Setup<'a> {
     pub previous: Option<Installed>,
     pub from: From,
     pub running: &'a Running,
+    /// The mod's folder. None: the previous install's, else the launcher's own (`mod_dir`). A single-game setup app
+    /// names its own install folder here.
+    pub dir: Option<PathBuf>,
+    /// The Visual C++ runtime step, given the build tools folder. None: the package installer's `--vcruntime`.
+    pub vc_runtime: Option<&'a VcHook>,
 }
+
+/// A caller's own Visual C++ runtime step (see `Setup::vc_runtime`): checks the runtime and installs it when needed,
+/// with the build tools folder at hand (its `vcredist\vc_redist.x64.exe`). The error is what to tell the player.
+pub type VcHook = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
 
 /// The mod's folder: always the launcher's own (never the plain game's install).
 pub fn mod_dir(data: &Path, game: &Game) -> PathBuf {
@@ -880,7 +889,8 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
     let say = |step: usize, text: &str, detail: String, fraction: f32| {
         on(Progress { step, text: text.into(), detail, fraction });
     };
-    let dir = s.previous.as_ref().map(|m| m.dir.clone()).unwrap_or_else(|| mod_dir(s.data, s.game));
+    let dir =
+        s.dir.clone().or_else(|| s.previous.as_ref().map(|m| m.dir.clone())).unwrap_or_else(|| mod_dir(s.data, s.game));
     let game_dir = dir.join(&disc.build.game);
 
     // 1. The disc, before anything is downloaded.
@@ -954,18 +964,22 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
     // 3. The Microsoft Visual C++ runtime the build tools and the mod's overlay need: checked on every setup (built
     //    or not), installed from the build tools when it is missing (Windows asks for permission).
     say(3, STEPS[3], String::new(), -1.0);
-    let vc = VcRuntime { installer: installer.clone(), tools: tools.clone() };
-    let mut vc_text = STEPS[3].to_string();
-    tokio::task::block_in_place(|| {
-        run_vcruntime(&vc, s.running, |l| match l {
-            Line::Step { text: t, .. } => {
-                vc_text = t.clone();
-                say(3, &vc_text, String::new(), -1.0);
-            }
-            Line::Detail(d) => say(3, &vc_text, d.clone(), -1.0),
-            _ => {}
-        })
-    })?;
+    if let Some(hook) = s.vc_runtime {
+        tokio::task::block_in_place(|| hook(&tools)).map_err(BuildError::Other)?;
+    } else {
+        let vc = VcRuntime { installer: installer.clone(), tools: tools.clone() };
+        let mut vc_text = STEPS[3].to_string();
+        tokio::task::block_in_place(|| {
+            run_vcruntime(&vc, s.running, |l| match l {
+                Line::Step { text: t, .. } => {
+                    vc_text = t.clone();
+                    say(3, &vc_text, String::new(), -1.0);
+                }
+                Line::Detail(d) => say(3, &vc_text, d.clone(), -1.0),
+                _ => {}
+            })
+        })?;
+    }
     say(3, "Visual C++ runtime: ready", String::new(), 1.0);
 
     // 4. Build, unless the same source, tools and options built the folder already (for the same disc).

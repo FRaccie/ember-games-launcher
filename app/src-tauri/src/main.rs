@@ -367,6 +367,8 @@ async fn disc_build(
         previous,
         from,
         running: &running,
+        dir: None,
+        vc_runtime: None,
     };
     let result = disc::setup(setup, &emit).await;
     app.building.lock().unwrap().remove(id);
