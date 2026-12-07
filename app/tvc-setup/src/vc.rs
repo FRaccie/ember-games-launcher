@@ -163,6 +163,7 @@ pub async fn ensure(
         Err(e) => tried.push(format!("Microsoft's download: {e}")),
     }
     if pick.is_none() {
+        say("Visual C++ runtime: using the copy in the build tools", &tried.join("; "));
         match tools.map(|t| t.join("vcredist").join("vc_redist.x64.exe")) {
             Some(copy) if copy.is_file() => match check_file(&copy) {
                 Ok(v) => pick = Some((copy, v)),

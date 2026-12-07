@@ -19,7 +19,7 @@ let folder = "";
 
 const TIP = `<div class="note tip"><b>First start: create your save</b>
   <p>The first time, after the logos, the game says there is no save data and offers to create it. <b>Press Up once</b>
-  (D-pad, stick or the Up arrow key) <b>, then A</b> (keyboard: the A key). You answer this only once.</p>
+  (D-pad, stick or the Up arrow key), <b>then A</b> (keyboard: the A key). You answer this only once.</p>
   <p class="small muted">The cursor starts on the option that does not save. Pressed A there? Press B (keyboard: S) to go back, then Up and A.</p></div>`;
 
 function fmtTime(s) {
@@ -138,6 +138,7 @@ function footerActions() {
     <button class="btn" data-act="open-folder">Open folder</button>
     ${ov.game ? `<button class="btn" data-act="rebuild">Set up from disc again</button>` : ""}
     <span class="grow"></span>
+    <!-- room for "Create portable copy" (make-portable) once it has a command line to call -->
     <button class="btn danger" data-act="uninstall">Uninstall</button></div>
     <p class="small muted">VC++ runtime: ${ov.vc.ok ? "installed" : "missing or older than 14.51"} ${esc(ov.vc.version || "")}${ov.vc.forcedMissing ? " (test: treated as missing)" : ""}</p>`;
 }
@@ -266,7 +267,8 @@ async function check(again) {
   try {
     updates = await invoke("check_updates", { again: !!again });
     const bar = $("#selfbar");
-    if (updates.setup) {
+    // Only the installed copy updates itself (a downloaded setup installs whatever it is; the installed one then updates).
+    if (updates.setup && ov.dir) {
       bar.hidden = false;
       bar.innerHTML = `<span class="grow">A new TvC Ember Setup is available: <b>${esc(updates.setup.tag)}</b> (this is ${esc(ov.version)}).</span>
         <button class="btn primary" data-act="self-update">Update setup and restart</button>`;
