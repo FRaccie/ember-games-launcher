@@ -383,6 +383,32 @@ fn disc_cancel(app: tauri::State<App>, id: String) -> Res<()> {
     Ok(())
 }
 
+/// TvC's tvc.ini (graphics presets) of a game set up from the disc.
+fn tvc_ini(app: &App, id: &str) -> Res<PathBuf> {
+    let game = app.game(id)?;
+    if game.disc.is_none() {
+        return Err("the launcher has no graphics presets for this game".into());
+    }
+    let rec = app.state.lock().unwrap().mods.get(id).cloned().ok_or("set the game up first")?;
+    Ok(egl_core::tvcini::ini_for(&rec.dir.join(&game.module.launcher)))
+}
+
+#[tauri::command]
+fn tvc_graphics(app: tauri::State<App>, id: String) -> Res<egl_core::tvcini::Graphics> {
+    egl_core::tvcini::read(&tvc_ini(&app, &id)?)
+}
+
+/// A graphics preset: only with the game closed (it applies at the next start; the game's F1 menu writes the same
+/// lines).
+#[tauri::command]
+fn tvc_graphics_set(app: tauri::State<App>, id: String, preset: String) -> Res<egl_core::tvcini::Graphics> {
+    let running = running_for(&app, Some(&id));
+    if !running.is_empty() {
+        return Err(format!("Close {} first: graphics presets apply when the game starts.", running.join(", ")));
+    }
+    egl_core::tvcini::apply(&tvc_ini(&app, &id)?, &preset)
+}
+
 /// GitHub's release list of every channel of the game, in catalog order.
 async fn release_lists(
     app: &App,
@@ -1441,6 +1467,8 @@ fn main() {
             disc_check,
             disc_setup,
             disc_cancel,
+            tvc_graphics,
+            tvc_graphics_set,
             adopt_mod,
             check_mod,
             uninstall_mod,
