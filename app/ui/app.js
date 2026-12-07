@@ -298,7 +298,7 @@ function onProgress(p) {
 
 // ---- a game built from the player's own disc (TvC) ----
 
-const DISC_STEPS = ["Check your disc", "Download the mod", "Download the build tools", "Build the game from your disc", "Add the mod's files", "Done"];
+const DISC_STEPS = ["Check your disc", "Download the mod", "Download the build tools", "Visual C++ runtime", "Build the game from your disc", "Add the mod's files", "Done"];
 const KIND = { image: "Disc image", folder: "Extracted disc", install: "TvC Stars install" };
 let discPick = null;   // { id, from: "disc" | "install", path, check }
 
@@ -397,8 +397,8 @@ function onDiscProgress(p) {
   const known = p.fraction >= 0;
   $("#disc-bar").style.width = known ? Math.floor(Math.min(1, p.fraction) * 100) + "%" : "100%";
   $("#disc-bar").style.opacity = known ? "1" : ".35";
-  $("#disc-text").textContent = (p.text || DISC_STEPS[p.step]) + (known && p.step !== 5 ? ` · ${Math.floor(p.fraction * 100)}%` : "");
-  if (p.detail || p.step !== 3) $("#disc-detail").textContent = p.detail || "";
+  $("#disc-text").textContent = (p.text || DISC_STEPS[p.step]) + (known && p.step !== 6 ? ` · ${Math.floor(p.fraction * 100)}%` : "");
+  if (p.detail || (p.step !== 3 && p.step !== 4)) $("#disc-detail").textContent = p.detail || "";
 }
 
 async function play(id) {

@@ -90,7 +90,10 @@ arguments and environment, and where installs of the plain game are.
   and the older `juego\` layouts). The launcher reads the disc ID first and refuses another disc before downloading
   anything. Then it downloads the mod's release package (TvC Stars' installer with a command line, the source to
   compile, the mod's own files) and the build tools (a separate asset of the release, kept by checksum in `tools/`),
-  runs `installer --prepare <disc> <mod folder> --tools ... --source ...` and shows its `@step` / `@progress` lines,
+  runs `installer --vcruntime --tools ...` (the Microsoft Visual C++ runtime the build tools and the mod's overlay
+  need: installed from the build tools' `vcredist\vc_redist.x64.exe` when it is missing or older, with Windows'
+  permission; on every setup and update, built or not; an older installer without it is skipped), then
+  `installer --prepare <disc> <mod folder> --tools ... --source ...` and shows its `@step` / `@progress` lines,
   then copies the mod's files over the built game folder. A TvC Stars install is only read: its data is copied, and
   its save too when the mod has none yet. Cancel ends the installer and every compiler it started; so does closing the
   launcher (`--parent`).

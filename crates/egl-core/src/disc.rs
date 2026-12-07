@@ -349,9 +349,42 @@ impl Prepare {
 }
 
 /// Runs the installer and hands every line to `on`. The game folder when it worked.
-pub fn run_prepare(p: &Prepare, running: &Running, mut on: impl FnMut(&Line)) -> Result<PathBuf, BuildError> {
-    let mut cmd = std::process::Command::new(&p.installer);
-    cmd.args(p.args())
+pub fn run_prepare(p: &Prepare, running: &Running, on: impl FnMut(&Line)) -> Result<PathBuf, BuildError> {
+    run_installer(&p.installer, p.args(), running, on)
+}
+
+/// `--vcruntime --tools <dir>`: the Microsoft Visual C++ runtime the build tools and the mod's overlay need. The
+/// package's installer checks it and, when it is missing or too old, installs the redistributable the build tools
+/// carry (Windows asks for permission). An installer without `--vcruntime` (an older package) answers `usage`: then
+/// there is nothing to do here, its own build reports a missing runtime.
+#[derive(Debug, Clone)]
+pub struct VcRuntime {
+    pub installer: PathBuf,
+    pub tools: PathBuf,
+}
+
+impl VcRuntime {
+    pub fn args(&self) -> Vec<std::ffi::OsString> {
+        vec!["--vcruntime".into(), "--tools".into(), self.tools.as_os_str().to_owned()]
+    }
+}
+
+pub fn run_vcruntime(v: &VcRuntime, running: &Running, on: impl FnMut(&Line)) -> Result<(), BuildError> {
+    match run_installer(&v.installer, v.args(), running, on) {
+        Ok(_) => Ok(()),
+        Err(BuildError::Installer { code, .. }) if code == "usage" => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn run_installer(
+    installer: &Path,
+    args: Vec<std::ffi::OsString>,
+    running: &Running,
+    mut on: impl FnMut(&Line),
+) -> Result<PathBuf, BuildError> {
+    let mut cmd = std::process::Command::new(installer);
+    cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -590,10 +623,11 @@ pub enum From {
 }
 
 /// Steps the page lists.
-pub const STEPS: [&str; 6] = [
+pub const STEPS: [&str; 7] = [
     "Check your disc",
     "Download the mod",
     "Download the build tools",
+    "Visual C++ runtime",
     "Build the game from your disc",
     "Add the mod's files",
     "Done",
@@ -780,7 +814,24 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
     say(2, STEPS[2], tools_rel.asset.clone(), 0.0);
     let (tools, tools_sha) = tools_dir(&s, &tools_rel, on).await?;
 
-    // 3. Build, unless the same source, tools and options built the folder already (for the same disc).
+    // 3. The Microsoft Visual C++ runtime the build tools and the mod's overlay need: checked on every setup (built
+    //    or not), installed from the build tools when it is missing (Windows asks for permission).
+    say(3, STEPS[3], String::new(), -1.0);
+    let vc = VcRuntime { installer: installer.clone(), tools: tools.clone() };
+    let mut vc_text = STEPS[3].to_string();
+    tokio::task::block_in_place(|| {
+        run_vcruntime(&vc, s.running, |l| match l {
+            Line::Step { text: t, .. } => {
+                vc_text = t.clone();
+                say(3, &vc_text, String::new(), -1.0);
+            }
+            Line::Detail(d) => say(3, &vc_text, d.clone(), -1.0),
+            _ => {}
+        })
+    })?;
+    say(3, "Visual C++ runtime: ready", String::new(), 1.0);
+
+    // 4. Build, unless the same source, tools and options built the folder already (for the same disc).
     let mut now = Built { disc: String::new(), source: tree_hash(&source)?, tools: tools_sha, cmake: pb.cmake.clone() };
     let before = s.previous.as_ref().and_then(|m| m.build.clone());
     let kept_disc = game_data(&game_dir, &disc.build.data_dirs).and_then(|(_, d)| data_id(&d)).unwrap_or_default();
@@ -797,19 +848,19 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
             cmake: pb.cmake,
             disc_ids: disc.ids.clone(),
         };
-        let mut text = STEPS[3].to_string();
+        let mut text = STEPS[4].to_string();
         let mut fraction = -1.0f32;
         let built = tokio::task::block_in_place(|| {
             run_prepare(&p, s.running, |l| match l {
                 Line::Step { text: t, .. } => {
                     text = t.clone();
-                    say(3, &text, String::new(), fraction);
+                    say(4, &text, String::new(), fraction);
                 }
                 Line::Progress(f) => {
                     fraction = *f;
-                    say(3, &text, String::new(), fraction);
+                    say(4, &text, String::new(), fraction);
                 }
-                Line::Detail(d) => say(3, &text, d.clone(), fraction),
+                Line::Detail(d) => say(4, &text, d.clone(), fraction),
                 _ => {}
             })
         })?;
@@ -822,16 +873,16 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
         }
         now.disc = game_data(&game_dir, &disc.build.data_dirs).and_then(|(_, d)| data_id(&d)).unwrap_or_default();
     } else {
-        say(3, "Already built from this source: nothing to compile", String::new(), 1.0);
+        say(4, "Already built from this source: nothing to compile", String::new(), 1.0);
     }
 
-    // 4. The mod's own files, and a first save from the plain game's install.
-    say(4, STEPS[4], String::new(), -1.0);
+    // 5. The mod's own files, and a first save from the plain game's install.
+    say(5, STEPS[5], String::new(), -1.0);
     apply_overlay(&overlay, &game_dir)?;
     if let Some(i) = &install {
         copy_first_save(disc, i, &game_dir)?;
     }
-    say(5, STEPS[5], String::new(), 1.0);
+    say(6, STEPS[6], String::new(), 1.0);
     let launcher = dir.join(&s.game.module.launcher);
     Ok(Installed {
         channel: s.channel.clone(),
@@ -1044,6 +1095,15 @@ mod tests {
         assert_eq!(parse_line("[12/400] clang"), None);
         assert_eq!(parse_line("@progress x"), None);
         assert_eq!(parse_line("@unknown thing"), None);
+    }
+
+    #[test]
+    fn vcruntime_arguments() {
+        let v = VcRuntime { installer: "i.exe".into(), tools: "T".into() };
+        let a: Vec<String> = v.args().into_iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert_eq!(a, ["--vcruntime", "--tools", "T"]);
+        assert_eq!(STEPS[3], "Visual C++ runtime");
+        assert_eq!(STEPS.len(), 7);
     }
 
     #[test]
