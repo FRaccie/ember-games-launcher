@@ -52,6 +52,8 @@ pub enum Verdict {
     NotGame,
     /// Not a Wii disc image or an extracted disc.
     NotDisc,
+    /// A disc image of a kind the mod does not take (NKit, a split WBFS).
+    Unsupported,
     /// The file or folder cannot be read.
     Unreadable,
 }
@@ -73,22 +75,106 @@ pub struct DiscCheck {
     pub size: u64,
 }
 
-/// The ID of a Wii disc image: plain ISO, RVZ/WIA (header at 0x58) or WBFS (at 0x200), checked by
-/// the Wii magic word. None: not a Wii disc image.
-pub fn image_id(head: &[u8]) -> Option<String> {
-    let o = if head.starts_with(b"RVZ\x01") || head.starts_with(b"WIA\x01") {
-        0x58
+/// The disc formats the player can pick, for messages and the file picker.
+pub const IMAGE_FORMATS: &str = "ISO, RVZ, WIA, WBFS, GCZ or CISO";
+pub const IMAGE_EXTENSIONS: [&str; 6] = ["iso", "rvz", "wia", "wbfs", "gcz", "ciso"];
+
+const WII_MAGIC: [u8; 4] = [0x5D, 0x1C, 0x9E, 0xA3];
+
+/// Where the disc's own header is in an image: plain ISO at 0, RVZ/WIA a copy at 0x58, WBFS at 0x200, CISO its first
+/// block at 0x8000 (when the block map says it is stored). `raw`: the disc's own bytes (ISO, CISO), where an NKit image
+/// leaves its mark.
+fn header_at(head: &[u8]) -> Option<(usize, bool)> {
+    if head.starts_with(b"RVZ\x01") || head.starts_with(b"WIA\x01") {
+        Some((0x58, false))
     } else if head.starts_with(b"WBFS") {
-        0x200
+        Some((0x200, false))
+    } else if head.starts_with(b"CISO") {
+        (head.get(8) == Some(&1)).then_some((0x8000, true))
     } else {
-        0
-    };
-    let h = head.get(o..o + 0x20)?;
-    if h[0x18..0x1C] != [0x5D, 0x1C, 0x9E, 0xA3] {
+        Some((0, true))
+    }
+}
+
+/// The ID of a Wii disc image read from its first bytes (0x8400 cover every kind): ISO, RVZ/WIA, WBFS or CISO, checked
+/// by the Wii magic word. None: not one of those (a GCZ needs `gcz_header`).
+pub fn image_id(head: &[u8]) -> Option<String> {
+    let (o, _) = header_at(head)?;
+    disc_header_id(head.get(o..)?)
+}
+
+/// The ID in a disc header (the disc's first bytes), checked by the Wii magic word.
+fn disc_header_id(h: &[u8]) -> Option<String> {
+    let h = h.get(..0x20)?;
+    if h[0x18..0x1C] != WII_MAGIC {
         return None;
     }
     let id = &h[..6];
     id.iter().all(|b| b.is_ascii_alphanumeric()).then(|| String::from_utf8_lossy(id).into_owned())
+}
+
+/// An NKit image marks its disc header with "NKIT" at 0x200 (NKit leaves parts of the disc out).
+fn nkit_header(h: &[u8]) -> bool {
+    h.get(0x200..0x204) == Some(b"NKIT")
+}
+
+/// The disc header inside a GCZ image (Dolphin's compressed format): its first block, inflated when it is compressed.
+pub fn gcz_header(f: &mut (impl Read + std::io::Seek)) -> Option<Vec<u8>> {
+    use std::io::SeekFrom;
+    let mut h = [0u8; 32];
+    f.seek(SeekFrom::Start(0)).ok()?;
+    f.read_exact(&mut h).ok()?;
+    if h[..4] != [0x01, 0xC0, 0x0B, 0xB1] {
+        return None;
+    }
+    let u64_at = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let compressed = u64_at(&h, 8);
+    let block = u32::from_le_bytes(h[24..28].try_into().unwrap()) as u64;
+    let blocks = u32::from_le_bytes(h[28..32].try_into().unwrap()) as u64;
+    if blocks == 0 || !(0x400..=1 << 24).contains(&block) {
+        return None;
+    }
+    let mut ptrs = [0u8; 16];
+    let n = if blocks > 1 { 16 } else { 8 };
+    f.read_exact(&mut ptrs[..n]).ok()?;
+    const RAW: u64 = 1 << 63;
+    let first = u64_at(&ptrs, 0);
+    let start = first & !RAW;
+    let end = if blocks > 1 { u64_at(&ptrs, 8) & !RAW } else { compressed };
+    let len = end.checked_sub(start).filter(|l| *l > 0 && *l <= block + 1024)?;
+    let data = 32 + blocks * 12;
+    f.seek(SeekFrom::Start(data + start)).ok()?;
+    let mut b = vec![0u8; len as usize];
+    f.read_exact(&mut b).ok()?;
+    if first & RAW != 0 {
+        return Some(b);
+    }
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(&b[..]).take(0x400).read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// A split WBFS image (name.wbfs with name.wbf1, name.wbf2, ...), or one of its parts.
+fn split_wbfs(path: &Path) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let part = ext.len() == 4 && ext.starts_with("wbf") && ext.as_bytes()[3].is_ascii_digit();
+    part || (ext == "wbfs" && path.with_extension("wbf1").is_file())
+}
+
+/// The game ID DolphinTool reads from any image Dolphin reads (`DolphinTool header -j`), for formats read here
+/// neither by header nor by GCZ block. None: it cannot read the file.
+pub fn tool_id(dolphin_tool: &Path, image: &Path) -> Option<String> {
+    let mut cmd = std::process::Command::new(dolphin_tool);
+    cmd.args(["header", "-j", "-i"]).arg(image).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let id = v.get("game_id")?.as_str()?;
+    (id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
 }
 
 /// The data partition in an extracted disc: the folder itself or its DATA folder (Dolphin's
@@ -178,22 +264,73 @@ pub fn check(disc: &Disc, path: &Path) -> DiscCheck {
         (c.id, c.data) = (Some(id), Some(data));
         return c;
     }
-    let mut head = vec![0u8; 0x400];
+    if split_wbfs(path) {
+        c.verdict = Verdict::Unsupported;
+        c.text = "This is a split WBFS image (.wbfs with .wbf1 parts). Join the parts or convert the disc to RVZ with Dolphin, then pick that file.".into();
+        return c;
+    }
     let Ok(mut f) = std::fs::File::open(path) else { return c };
-    let n = f.read(&mut head).unwrap_or(0);
+    let mut head = vec![0u8; 0x8400];
+    let n = read_full(&mut f, &mut head);
     head.truncate(n);
     c.size = f.metadata().map(|m| m.len()).unwrap_or(0);
-    match image_id(&head) {
+    let named_nkit = path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains(".nkit."));
+    // The disc header: in the image's first bytes, or the first block of a GCZ.
+    let (header, raw) = match header_at(&head) {
+        Some((o, raw)) if head.get(o..).and_then(disc_header_id).is_some() => (head[o..].to_vec(), raw),
+        _ => match gcz_header(&mut f) {
+            Some(h) => (h, true),
+            None => (Vec::new(), false),
+        },
+    };
+    match disc_header_id(&header) {
+        Some(_) if named_nkit || (raw && nkit_header(&header)) => {
+            c.verdict = Verdict::Unsupported;
+            c.text = "NKit images are not supported: they can be missing parts of the disc. Dump the disc again as RVZ or ISO (Dolphin).".into();
+        }
         Some(id) => {
             (c.verdict, c.text) = verdict(disc, &id);
             c.id = Some(id);
         }
         None => {
             c.verdict = Verdict::NotDisc;
-            c.text = "This is not a Wii disc image (ISO, RVZ or WBFS).".into();
+            c.text = format!("This is not a Wii disc image ({IMAGE_FORMATS}).");
         }
     }
     c
+}
+
+/// `check`, and for an image read neither by header nor by GCZ block, DolphinTool's look at it when it is at hand
+/// (the build tools of an earlier setup). Only reads.
+pub fn check_with_tool(disc: &Disc, path: &Path, dolphin_tool: Option<&Path>) -> DiscCheck {
+    let mut c = check(disc, path);
+    if c.kind != Kind::Image || c.verdict != Verdict::NotDisc {
+        return c;
+    }
+    let Some(tool) = dolphin_tool.filter(|t| t.is_file()) else { return c };
+    match tool_id(tool, path) {
+        Some(id) => {
+            (c.verdict, c.text) = verdict(disc, &id);
+            c.id = Some(id);
+        }
+        None => {
+            c.text = format!(
+                "DolphinTool cannot read this file as a disc image: it is damaged, encrypted in a way Dolphin does not know, or not a Wii disc ({IMAGE_FORMATS})."
+            )
+        }
+    }
+    c
+}
+
+fn read_full(f: &mut impl Read, buf: &mut [u8]) -> usize {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
+    n
 }
 
 /// Installs of the plain game the player already has (its installer's registry entry, its usual
@@ -992,6 +1129,72 @@ mod tests {
         std::fs::create_dir_all(dir.join("sys")).unwrap();
         std::fs::write(dir.join("sys/main.dol"), "dol").unwrap();
         std::fs::write(dir.join("sys/boot.bin"), format!("{id}rest")).unwrap();
+    }
+
+    #[test]
+    fn reads_ciso_gcz_and_refuses_nkit_and_split_wbfs() {
+        use std::io::Write;
+        let g = tvc();
+        let d = g.disc.as_ref().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let disc_head = iso(b"STKP08", 0, b"");
+        // CISO: "CISO", block size, map (block 0 stored), the first block at 0x8000.
+        let mut ciso = vec![0u8; 0x8000];
+        ciso[..4].copy_from_slice(b"CISO");
+        ciso[4..8].copy_from_slice(&0x8000u32.to_le_bytes());
+        ciso[8] = 1;
+        ciso.extend_from_slice(&disc_head);
+        std::fs::write(t.path().join("a.ciso"), &ciso).unwrap();
+        let c = check(d, &t.path().join("a.ciso"));
+        assert_eq!((c.verdict, c.id.as_deref()), (Verdict::Ok, Some("STKP08")));
+        // GCZ: two blocks, the first zlib-compressed, the second stored raw.
+        let block = 0x8000usize;
+        let mut b0 = disc_head.clone();
+        b0.resize(block, 0);
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&b0).unwrap();
+        let z0 = z.finish().unwrap();
+        let raw1 = vec![7u8; block];
+        let mut gcz = Vec::new();
+        gcz.extend_from_slice(&[0x01, 0xC0, 0x0B, 0xB1]);
+        gcz.extend_from_slice(&0u32.to_le_bytes());
+        gcz.extend_from_slice(&((z0.len() + raw1.len()) as u64).to_le_bytes());
+        gcz.extend_from_slice(&((2 * block) as u64).to_le_bytes());
+        gcz.extend_from_slice(&(block as u32).to_le_bytes());
+        gcz.extend_from_slice(&2u32.to_le_bytes());
+        gcz.extend_from_slice(&0u64.to_le_bytes());
+        gcz.extend_from_slice(&((z0.len() as u64) | (1 << 63)).to_le_bytes());
+        gcz.extend_from_slice(&[0u8; 8]);
+        gcz.extend_from_slice(&z0);
+        gcz.extend_from_slice(&raw1);
+        std::fs::write(t.path().join("a.gcz"), &gcz).unwrap();
+        let c = check(d, &t.path().join("a.gcz"));
+        assert_eq!((c.verdict, c.id.as_deref()), (Verdict::Ok, Some("STKP08")), "{}", c.text);
+        std::fs::write(t.path().join("bad.gcz"), &gcz[..40]).unwrap();
+        assert_eq!(check(d, &t.path().join("bad.gcz")).verdict, Verdict::NotDisc);
+        // NKit: by its mark in the disc header, or by name.
+        let mut nkit = disc_head.clone();
+        nkit[0x200..0x204].copy_from_slice(b"NKIT");
+        std::fs::write(t.path().join("n.iso"), &nkit).unwrap();
+        let c = check(d, &t.path().join("n.iso"));
+        assert_eq!(c.verdict, Verdict::Unsupported);
+        assert!(c.text.contains("NKit"), "{}", c.text);
+        std::fs::write(t.path().join("x.nkit.iso"), &disc_head).unwrap();
+        assert_eq!(check(d, &t.path().join("x.nkit.iso")).verdict, Verdict::Unsupported);
+        // A split WBFS, picked as its first file or a part.
+        std::fs::write(t.path().join("s.wbfs"), iso(b"STKP08", 0x200, b"WBFS")).unwrap();
+        assert_eq!(check(d, &t.path().join("s.wbfs")).verdict, Verdict::Ok);
+        std::fs::write(t.path().join("s.wbf1"), b"part").unwrap();
+        let c = check(d, &t.path().join("s.wbfs"));
+        assert_eq!(c.verdict, Verdict::Unsupported);
+        assert!(c.text.contains("Join the parts"), "{}", c.text);
+        assert_eq!(check(d, &t.path().join("s.wbf1")).verdict, Verdict::Unsupported);
+        // No DolphinTool at hand: the plain verdict stays.
+        std::fs::write(t.path().join("j.bin"), b"junk").unwrap();
+        assert_eq!(
+            check_with_tool(d, &t.path().join("j.bin"), Some(&t.path().join("none.exe"))).verdict,
+            Verdict::NotDisc
+        );
     }
 
     #[test]

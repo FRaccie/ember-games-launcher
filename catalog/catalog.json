@@ -254,7 +254,7 @@
           "STKE08": "This is the North American disc (STKE08). TvC Ember plays the European (PAL) disc, STKP08, for now.",
           "STKJ08": "This is the Japanese disc (STKJ08). TvC Ember plays the European (PAL) disc, STKP08, for now."
         },
-        "label": "Your own European (PAL) disc of the game, STKP08: an ISO, RVZ or WBFS image, or its extracted data partition",
+        "label": "Your own European (PAL) disc of the game, STKP08: an ISO, RVZ, WIA, WBFS, GCZ or CISO image, or its extracted data partition",
         "build": {
           "installer": "setup/tvcs-setup.exe",
           "source": "source",

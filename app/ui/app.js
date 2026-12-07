@@ -350,7 +350,7 @@ async function discCheck(path, from) {
 
 async function discPickPath(kind) {
   const path = await T.dialog.open(kind === "image"
-    ? { title: "Pick your disc image", filters: [{ name: "Wii disc", extensions: ["iso", "rvz", "wbfs", "wia"] }, { name: "All files", extensions: ["*"] }] }
+    ? { title: "Pick your disc image", filters: [{ name: "Wii disc", extensions: ["iso", "rvz", "wia", "wbfs", "gcz", "ciso"] }, { name: "All files", extensions: ["*"] }] }
     : { directory: true, title: "Pick the extracted disc (sys and files) or a TvC Stars install" });
   if (path) await discCheck(path, "disc");
 }

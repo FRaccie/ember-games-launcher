@@ -85,7 +85,7 @@ never downloaded: the launcher builds it on the player's PC from their own disc.
 disc IDs the mod plays (`STKP08`), what to say about the game's other discs, how the build is laid out, the game's
 arguments and environment, and where installs of the plain game are.
 
-- **Set up from your disc**: the player picks a disc image (ISO, RVZ, WBFS), an extracted disc (the folder with `sys`
+- **Set up from your disc**: the player picks a disc image (ISO, RVZ, WIA, WBFS, GCZ or CISO; not NKit or a split WBFS), an extracted disc (the folder with `sys`
   and `files`) or an install of TvC Stars (found by its registry entry and usual folders, or picked; both the `game\`
   and the older `juego\` layouts). The launcher reads the disc ID first and refuses another disc before downloading
   anything. Then it downloads the mod's release package (TvC Stars' installer with a command line, the source to
