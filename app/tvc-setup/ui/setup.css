@@ -1,0 +1,80 @@
+/* TvC Ember's palette, "Comic Lemon on Indigo" (the launcher's body[data-game="tvc"] tokens). Dark text on lemon. */
+:root {
+  --accent: #FFE03A; --light: #FFF08A; --ink: #0E1020; --frame: #13162A; --panel: #1A1E36; --button: #262B4A;
+  --header: #2A2F55; --hover: #363D6E; --border: #353B5C; --text: #EEF0FA; --muted: #A3A8C2;
+  --ok: #8FE3A0; --wait: #7FD3FF; --bad: #FF4D5E;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--ink); color: var(--text); font: 15px/1.45 Inter, "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+#app { display: flex; flex-direction: column; height: 100vh; }
+
+header { height: 60px; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 24px; background: var(--header); border-bottom: 1px solid var(--border); }
+header .mark { width: 36px; height: 36px; border-radius: 6px; }
+.brand b { display: block; font-weight: 800; letter-spacing: 3px; font-size: 16px; line-height: 1.1; }
+.brand small { display: block; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+.ver { margin-left: auto; color: var(--muted); font-size: 13px; }
+
+.bar { display: flex; align-items: center; gap: 12px; padding: 10px 24px; background: rgba(127,211,255,.08); border-bottom: 1px solid #3B5E7E; font-size: 14px; }
+.bar .grow { flex: 1; }
+
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.hero { position: relative; height: 150px; flex-shrink: 0; overflow: hidden; border-bottom: 1px solid var(--border); }
+.hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hero .logo { position: absolute; left: 28px; top: 50%; transform: translateY(-50%); width: auto; height: 96px; object-fit: contain; }
+.view { padding: 22px 28px 28px; display: flex; flex-direction: column; gap: 16px; }
+footer { flex-shrink: 0; padding: 8px 24px; background: var(--frame); border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; display: flex; gap: 16px; }
+footer a { color: var(--muted); cursor: pointer; text-decoration: underline; }
+
+h1 { margin: 0; font-size: 22px; font-weight: 750; }
+h2 { margin: 0 0 6px; font-size: 16px; font-weight: 700; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; }
+.cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+
+.btn { height: 38px; padding: 0 16px; border-radius: 6px; border: 1px solid var(--border); background: var(--button); }
+.btn:hover:not(:disabled) { background: var(--hover); }
+.btn.primary { background: var(--accent); color: var(--ink); border-color: var(--accent); font-weight: 700; }
+.btn.primary:hover:not(:disabled) { background: var(--light); }
+.btn.big { height: 56px; padding: 0 40px; font-size: 20px; letter-spacing: 1px; }
+.btn.link { background: transparent; border-color: transparent; color: var(--muted); padding: 0 8px; }
+.btn.danger:hover:not(:disabled) { background: rgba(255,77,94,.2); border-color: #7E3A48; }
+
+input[type=text] { height: 38px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--frame); min-width: 0; }
+label.check { display: flex; gap: 8px; align-items: center; }
+.pick { text-align: left; padding: 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--button); display: flex; flex-direction: column; gap: 4px; }
+.pick:hover:not(:disabled) { background: var(--hover); }
+.pick.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.pick b { font-size: 15px; }
+
+.note { border-radius: 8px; padding: 12px 14px; border: 1px solid var(--border); background: rgba(163,168,194,.06); display: flex; flex-direction: column; gap: 4px; }
+.note.ok { background: rgba(143,227,160,.08); border-color: #3F6E52; }
+.note.err { background: rgba(255,77,94,.10); border-color: #7E3A48; }
+.note.warn { background: rgba(127,211,255,.08); border-color: #3B5E7E; }
+.note.tip { background: rgba(255,224,58,.08); border-color: #7A6A1F; }
+.chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: rgba(163,168,194,.14); }
+.chip.ok { background: rgba(143,227,160,.16); color: var(--ok); }
+.chip.bad { background: rgba(255,77,94,.16); color: var(--bad); }
+
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.steps li { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.steps li .dot { width: 10px; height: 10px; border-radius: 5px; background: var(--border); flex-shrink: 0; }
+.steps li.done { color: var(--text); } .steps li.done .dot { background: var(--ok); }
+.steps li.now { color: var(--text); font-weight: 650; } .steps li.now .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(255,224,58,.25); }
+.meter { height: 12px; border-radius: 6px; background: var(--frame); border: 1px solid var(--border); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+.meter.busy i { width: 30%; animation: slide 1.4s infinite ease-in-out; }
+@keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+.timing { display: flex; gap: 18px; font-size: 13px; color: var(--muted); }
+.timing b { color: var(--text); font-weight: 650; }
+.detail { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notes { max-height: 160px; overflow-y: auto; white-space: pre-wrap; font-size: 13px; color: var(--muted); background: var(--frame); border-radius: 6px; padding: 10px; user-select: text; }
+.play { display: flex; align-items: center; gap: 20px; }

@@ -1,0 +1,42 @@
+[package]
+name = "tvc-ember-setup"
+# The version players see is TVC_EMBER_SETUP_VERSION at build time (the TvC Ember release that publishes it, see
+# build.rs); this one is for builds without it.
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "TvC Ember Setup: installs, builds from the player's disc and updates TvC Ember"
+
+[[bin]]
+name = "tvc-ember-setup"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+egl-core = { path = "../../crates/egl-core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "rt-multi-thread"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+dirs = "6"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+# A plain `cargo build` embeds the page (no dev server): the setup is one exe.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
