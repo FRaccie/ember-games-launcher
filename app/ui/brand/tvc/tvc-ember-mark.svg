@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>TvC Ember — Fire and open circle</title>
+<desc>The fire character within an open brush circle, with a bottom-left ember-coloured exit, in TvC Ember's lemon on a cool light.</desc>
+<defs><mask id="glyph-brush"><rect width="512" height="512" fill="white" /><g fill="black">
+<path d="M251 116 C249 171 236 220 220 255 C239 203 246 157 251 116Z" />
+<path d="M211 273 C191 320 159 359 116 388 C158 353 186 315 211 273Z" />
+<path d="M161 351 C143 374 123 390 104 399 C128 382 145 367 161 351Z" />
+<path d="M277 293 C309 345 347 378 392 402 C343 383 307 352 277 293Z" />
+<path d="M326 356 C351 376 378 391 401 397 C374 393 350 378 326 356Z" />
+<path d="M424 403 C434 399 442 393 449 388 C442 398 434 403 424 403Z" />
+<path d="M361 156 C347 181 332 202 314 215 C334 197 347 177 361 156Z" />
+<path d="M126 188 C134 207 147 226 160 235 C144 227 132 210 126 188Z" />
+</g></mask>
+<mask id="circle-brush"><rect width="512" height="512" fill="white"/><g fill="black">
+<path d="M111 121 C145 80 199 56 249 58 C191 62 146 88 111 121Z"/>
+<path d="M89 168 C73 203 71 243 80 273 C65 244 69 200 89 168Z"/>
+<path d="M382 94 C433 133 458 189 456 239 C451 185 426 139 382 94Z"/>
+<path d="M421 341 C384 393 332 420 281 427 C337 412 381 381 421 341Z"/>
+<path d="M220 440 C174 443 124 434 81 445 C124 429 173 436 220 440Z"/>
+</g></mask></defs>
+<g id="open-circle" mask="url(#circle-brush)">
+<path fill="#EEF0FA" d="M103 352 C62 311 48 253 62 200 C80 128 143 69 218 52 C293 35 374 60 422 116 C473 176 482 260 449 328 C416 399 344 445 264 450 C183 455 109 436 55 451 C105 432 150 425 195 427 C283 433 367 399 409 338 C446 283 446 213 416 159 C384 105 322 74 249 81 C180 86 128 124 104 177 C83 225 78 293 103 352Z"/>
+<path fill="#FFE03A" d="M55 451 C102 433 148 425 195 427 C169 439 139 441 108 441 C88 444 72 447 55 451Z"/>
+<path fill="#FFF193" d="M89 443 C116 435 145 431 169 431 C140 435 115 440 89 443Z"/>
+</g>
+<g id="fire-character" transform="translate(247 250) scale(0.60) translate(-256 -256)"><g xmlns="http://www.w3.org/2000/svg" mask="url(#glyph-brush)">
+<path id="stroke-3-left-sweep" fill="#EEF0FA" d="M247 64 C258 60 272 64 280 74 C282 81 280 93 278 107 C272 147 265 182 255 221 C245 263 226 305 199 337 C172 371 140 393 109 407 C98 414 83 419 72 423 C111 390 147 353 175 312 C206 267 225 207 236 150 C243 117 246 87 247 64Z" />
+<path id="stroke-4-right-sweep" fill="#EEF0FA" d="M245 222 C271 259 306 294 340 323 C365 345 392 363 418 376 C429 382 440 385 449 388 C441 397 429 404 416 407 C404 413 393 413 382 409 C343 398 306 365 281 328 C260 295 249 260 245 222Z" />
+<path id="stroke-2-right-dot" fill="#EEF0FA" d="M371 127 C379 130 382 137 379 145 C377 153 371 162 364 171 C345 197 324 218 296 237 C316 211 337 180 353 151 C359 141 365 133 371 127Z" />
+<path id="stroke-1-left-dot" fill="#FFE03A" d="M111 159 C134 170 152 189 165 209 C173 221 178 235 176 247 C175 252 172 256 170 258 C150 249 134 233 122 210 C114 193 109 173 111 159Z" />
+</g>
+</g>
+</svg>
