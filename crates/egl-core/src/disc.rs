@@ -559,11 +559,20 @@ pub fn launch_line(game: &Game, dir: &Path) -> Result<LaunchLine, String> {
     Ok(LaunchLine { exe, args, cwd: game_dir, env })
 }
 
-/// Starts the game; returns its process id.
+/// The game's own output (it logs to stderr), kept from its last start for log bundles.
+pub const GAME_LOG: &str = "tvc-ember-game.log";
+
+/// Starts the game; returns its process id. Its output goes to GAME_LOG in the game folder, never
+/// to the launcher's own (a launcher started from a console would otherwise wait on the game).
 pub fn start(game: &Game, dir: &Path) -> Result<u32, String> {
     let l = launch_line(game, dir)?;
-    let mut cmd = std::process::Command::new(l.exe);
-    cmd.args(l.args).current_dir(l.cwd).envs(l.env);
+    let mut cmd = std::process::Command::new(&l.exe);
+    cmd.args(&l.args).current_dir(&l.cwd).envs(l.env.iter().map(|(k, v)| (k, v)));
+    cmd.stdin(std::process::Stdio::null());
+    match std::fs::File::create(l.cwd.join(GAME_LOG)).and_then(|f| Ok((f.try_clone()?, f))) {
+        Ok((out, err)) => cmd.stdout(out).stderr(err),
+        Err(_) => cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()),
+    };
     cmd.spawn().map(|c| c.id()).map_err(|e| e.to_string())
 }
 
@@ -657,13 +666,25 @@ fn unpack_fresh(zip: &Path, dir: &Path) -> Result<(), BuildError> {
     Ok(())
 }
 
-/// The toolchain, unpacked once per checksum in <data>/tools; older ones are removed.
-fn tools_dir(s: &Setup<'_>, zip: &Path, sha: &str) -> Result<PathBuf, BuildError> {
+/// The toolchain of a release, unpacked once per checksum in <data>/tools: a release with the same
+/// tools downloads nothing. Older ones are removed.
+async fn tools_dir(
+    s: &Setup<'_>,
+    r: &Release,
+    on: &(dyn Fn(Progress) + Send + Sync),
+) -> Result<(PathBuf, String), BuildError> {
+    let say =
+        |text: &str, fraction: f32| on(Progress { step: 2, text: text.into(), detail: r.asset.clone(), fraction });
+    let sha = install::expected_sha256(s.http, r).await?;
     let root = s.data.join("tools");
     let dir = root.join(format!("{}-{}", s.game.id, &sha[..16]));
-    if !dir.join(".complete").is_file() {
-        unpack_fresh(zip, &dir)?;
-        std::fs::write(dir.join(".complete"), sha)?;
+    if dir.join(".complete").is_file() {
+        say("Build tools: already here", 1.0);
+    } else {
+        let (zip, _) = fetch(s, r, |d, t| say(STEPS[2], d as f32 / t.max(1) as f32)).await?;
+        unpack_fresh(&zip, &dir)?;
+        std::fs::write(dir.join(".complete"), &sha)?;
+        let _ = std::fs::remove_file(&zip);
     }
     for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -671,7 +692,7 @@ fn tools_dir(s: &Setup<'_>, zip: &Path, sha: &str) -> Result<PathBuf, BuildError
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
-    Ok(dir)
+    Ok((dir, sha))
 }
 
 /// Sets the game up from the player's disc, or updates it. `on` gets the progress. Returns the
@@ -762,10 +783,7 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
     let pb = PackageBuild::load(&package)?;
 
     say(2, STEPS[2], tools_rel.asset.clone(), 0.0);
-    let (tools_zip, tools_sha) =
-        fetch(&s, &tools_rel, |d, t| say(2, STEPS[2], tools_rel.asset.clone(), d as f32 / t.max(1) as f32)).await?;
-    let tools = tools_dir(&s, &tools_zip, &tools_sha)?;
-    let _ = std::fs::remove_file(&tools_zip);
+    let (tools, tools_sha) = tools_dir(&s, &tools_rel, on).await?;
 
     // 3. Build, unless the same source, tools and options built the folder already (for the same disc).
     let mut now = Built { disc: String::new(), source: tree_hash(&source)?, tools: tools_sha, cmake: pb.cmake.clone() };
