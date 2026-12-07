@@ -65,3 +65,24 @@ key.
 - The Windows installer is not code-signed, so SmartScreen warns on first run.
 - Launchers older than the first version with the updater (0.3.1 and before) do not update themselves; their
   players need the new installer once.
+
+## TvC Ember Setup (app/tvc-setup)
+
+A single-game edition for TvC Ember: one exe, `TvC_Ember_Setup.exe`, published with every TvC Ember release in
+`FRaccie/TvC-Ember` (not with the launcher's releases). It uses egl-core as the launcher does (disc check, release
+download and checksums, disc setup, "build again only when the source or the tools changed") and adds what a standalone
+setup needs: a per-user install (`%LOCALAPPDATA%\Programs\TvC Ember`, shortcuts, an Apps & Features entry under HKCU),
+its own Visual C++ runtime step (`vc.rs`: Microsoft's permalink, Authenticode signer and version checked, the build
+tools' copy as the fallback) and its own update: the release's `TvC_Ember_Setup.exe` is checked against GitHub's digest
+and `SHA256SUMS` and moved over the running exe (the old one is renamed to `.old` and removed at the next start).
+
+- Built by TvC Ember's `scripts/make-release.ps1 -SetupRepo <this checkout>` with `TVC_EMBER_SETUP_VERSION=<release
+  version>` (the version it reports and compares). By hand: `cargo build --release -p tvc-ember-setup` on Windows
+  (MSVC); the default features embed the page, so a plain cargo build gives the finished exe.
+- Not code-signed: SmartScreen warns on first start. It needs the WebView2 runtime (Windows 11, current Windows 10);
+  without it the exe says so in a message box.
+- `--cli` runs the same work without the window (`install-app`, `setup`, `check`, `update`, `self-update`, `play`,
+  `vc-check`, `vc-repair`, ...); `--uninstall [--quiet] [--keep-data|--delete-data]` is what Apps & Features starts.
+- Tests: `TVC_EMBER_SETUP_SANDBOX=<folder>` keeps shortcuts, registry key and default folder there;
+  `EMBER_GAMES_RELEASES` serves releases from a folder; `TVC_EMBER_VC_FORCE_MISSING=1`, `TVC_EMBER_VC_URL` (or `none`)
+  and `TVC_EMBER_VC_DRYRUN=1` exercise the Visual C++ step without changing the PC.
