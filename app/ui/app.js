@@ -361,7 +361,7 @@ async function discRun(id, from, path, thenPlay, tag) {
   renderDetail();
   openDialog(`<span class="eyebrow">${esc(g.name)}</span>
     <h1>${from === "kept" ? "Updating" : "Setting up"} ${esc(g.modName)}</h1><div class="rule"></div>
-    <div><div class="muted" id="disc-text">Starting…</div><div class="disc-detail" id="disc-detail"></div></div>
+    <div><div class="muted" id="disc-text">Starting…</div><div class="disc-detail" id="disc-detail"></div><div class="disc-detail" id="disc-time"></div></div>
     <div class="bar" role="progressbar" aria-label="Progress"><div id="disc-bar"></div></div>
     <ol class="steps">${DISC_STEPS.map((s, i) => `<li data-step="${i}"><span class="d"></span>${esc(s)}</li>`).join("")}</ol>
     <p class="muted">Your disc${from === "install" ? " and the TvC Stars install are" : " is"} only read. Building again happens only when the mod's source or tools changed; your save and settings stay.</p>
@@ -399,6 +399,10 @@ function onDiscProgress(p) {
   $("#disc-bar").style.opacity = known ? "1" : ".35";
   $("#disc-text").textContent = (p.text || DISC_STEPS[p.step]) + (known && p.step !== 6 ? ` · ${Math.floor(p.fraction * 100)}%` : "");
   if (p.detail || (p.step !== 3 && p.step !== 4)) $("#disc-detail").textContent = p.detail || "";
+  // The build's elapsed time and what is left (installers with build progress).
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  $("#disc-time").textContent = p.step === 4 && p.elapsed != null
+    ? `Elapsed ${mmss(p.elapsed)} · ${p.eta == null ? "estimating…" : `about ${Math.max(1, Math.ceil(p.eta / 60))} min left`}` : "";
 }
 
 async function play(id) {
