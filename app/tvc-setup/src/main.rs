@@ -3,6 +3,8 @@
 // the same work runs without it from the command line (--cli, for tests and scripts), and --uninstall is the entry
 // Apps & Features starts.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The setup is for Windows; elsewhere only its stubs build (for the workspace), and the Windows-only parts go unused.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod core;
 mod vc;
@@ -208,7 +210,10 @@ fn play(c: &Ctx) -> Res<u32> {
     Ok(pid)
 }
 
-async fn vc_repair(c: &Ctx, on: Arc<dyn Fn(&str, &str) + Send + Sync>) -> Res<String> {
+/// A line for the page: a title and its detail.
+type SayLine = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+async fn vc_repair(c: &Ctx, on: SayLine) -> Res<String> {
     let _busy = Busy::take(c)?;
     let tools = c.dir.as_deref().and_then(core::cached_tools);
     let say = move |t: &str, d: &str| on(t, d);
@@ -479,15 +484,15 @@ fn uninstall_run(args: &[String]) -> i32 {
         win::ask("Uninstall TvC Ember", &text, 0, r.is_err());
     }
     // This temporary copy goes once it has exited.
-    let me = core::exe().display().to_string();
-    let mut cmd = std::process::Command::new("cmd.exe");
-    cmd.args(["/d", "/c", &format!("ping -n 3 127.0.0.1 >nul & del \"{me}\"")]);
     #[cfg(windows)]
     {
+        let me = core::exe().display().to_string();
+        let mut cmd = std::process::Command::new("cmd.exe");
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+        // As cmd reads it: Rust's own quoting of one argument would hide the quotes cmd needs around the path.
+        cmd.raw_arg(format!("/d /c ping -n 3 127.0.0.1 >nul & del /f /q \"{me}\"")).creation_flags(0x0800_0000);
+        let _ = cmd.spawn();
     }
-    let _ = cmd.spawn();
     i32::from(r.is_err())
 }
 
