@@ -378,6 +378,11 @@ pub enum Line {
     Log(PathBuf),
     /// `@done <game folder>`
     Done(PathBuf),
+    /// `@phase <id> <phase fraction 0..1> <elapsed s> <eta s|-1>`: the build's current phase (installers from the
+    /// build progress on; `@progress` is then the weighted overall fraction). An ETA of -1: still estimating.
+    Phase { id: String, fraction: f32, elapsed: f32, eta: Option<f32> },
+    /// `@times <phase> <s> (<share>%), ... total <s> s`: what each phase took, at the end.
+    Times(String),
     /// `@error <code> <text>`
     Error { code: String, text: String },
 }
@@ -408,6 +413,15 @@ pub fn parse_line(line: &str) -> Option<Line> {
         "detail" => Line::Detail(rest.to_string()),
         "log" => Line::Log(PathBuf::from(rest)),
         "done" => Line::Done(PathBuf::from(rest)),
+        "phase" => {
+            let mut w = rest.split_whitespace();
+            let id = w.next()?.to_string();
+            let fraction = w.next()?.parse().ok()?;
+            let elapsed = w.next()?.parse().ok()?;
+            let eta: f32 = w.next()?.parse().ok()?;
+            Line::Phase { id, fraction, elapsed, eta: (eta >= 0.0).then_some(eta) }
+        }
+        "times" => Line::Times(rest.trim().to_string()),
         "error" => {
             let (code, text) = two(rest);
             Line::Error { code, text }
@@ -779,6 +793,14 @@ pub struct Progress {
     pub detail: String,
     /// 0..1, or -1 when it cannot be told.
     pub fraction: f32,
+    /// While it builds: the installer's phase (disc, translate, compile, link, ...), its own fraction, the time since
+    /// the build started and the time left (None while it is still estimated). Older installers send none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub phase: String,
+    #[serde(default)]
+    pub phase_fraction: f32,
+    pub elapsed: Option<f32>,
+    pub eta: Option<f32>,
 }
 
 /// What `setup` needs from the launcher.
@@ -844,8 +866,9 @@ async fn tools_dir(
     r: &Release,
     on: &(dyn Fn(Progress) + Send + Sync),
 ) -> Result<(PathBuf, String), BuildError> {
-    let say =
-        |text: &str, fraction: f32| on(Progress { step: 2, text: text.into(), detail: r.asset.clone(), fraction });
+    let say = |text: &str, fraction: f32| {
+        on(Progress { step: 2, text: text.into(), detail: r.asset.clone(), fraction, ..Default::default() })
+    };
     let sha = install::expected_sha256(s.http, r).await?;
     let root = s.data.join("tools");
     let dir = root.join(format!("{}-{}", s.game.id, &sha[..16]));
@@ -878,7 +901,7 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
         )));
     }
     let say = |step: usize, text: &str, detail: String, fraction: f32| {
-        on(Progress { step, text: text.into(), detail, fraction });
+        on(Progress { step, text: text.into(), detail, fraction, ..Default::default() });
     };
     let dir = s.previous.as_ref().map(|m| m.dir.clone()).unwrap_or_else(|| mod_dir(s.data, s.game));
     let game_dir = dir.join(&disc.build.game);
@@ -985,20 +1008,20 @@ pub async fn setup(s: Setup<'_>, on: &(dyn Fn(Progress) + Send + Sync)) -> Resul
             cmake: pb.cmake,
             disc_ids: disc.ids.clone(),
         };
-        let mut text = STEPS[4].to_string();
-        let mut fraction = -1.0f32;
+        let mut shown = Progress { step: 4, text: STEPS[4].to_string(), fraction: -1.0, ..Default::default() };
         let built = tokio::task::block_in_place(|| {
-            run_prepare(&p, s.running, |l| match l {
-                Line::Step { text: t, .. } => {
-                    text = t.clone();
-                    say(4, &text, String::new(), fraction);
+            run_prepare(&p, s.running, |l| {
+                match l {
+                    Line::Step { text: t, .. } => (shown.text, shown.detail) = (t.clone(), String::new()),
+                    Line::Progress(f) => shown.fraction = *f,
+                    Line::Detail(d) => shown.detail = d.clone(),
+                    Line::Phase { id, fraction, elapsed, eta } => {
+                        (shown.phase, shown.phase_fraction, shown.elapsed, shown.eta) =
+                            (id.clone(), *fraction, Some(*elapsed), *eta)
+                    }
+                    _ => return,
                 }
-                Line::Progress(f) => {
-                    fraction = *f;
-                    say(4, &text, String::new(), fraction);
-                }
-                Line::Detail(d) => say(4, &text, d.clone(), fraction),
-                _ => {}
+                on(shown.clone());
             })
         })?;
         if !crate::steam::same_folder(&built, &game_dir) {
@@ -1294,6 +1317,19 @@ mod tests {
         assert_eq!(
             parse_line("@error build Compiling failed."),
             Some(Line::Error { code: "build".into(), text: "Compiling failed.".into() })
+        );
+        assert_eq!(
+            parse_line("@phase compile 0.412 83 61"),
+            Some(Line::Phase { id: "compile".into(), fraction: 0.412, elapsed: 83.0, eta: Some(61.0) })
+        );
+        assert_eq!(
+            parse_line("@phase disc 0.100 4 -1"),
+            Some(Line::Phase { id: "disc".into(), fraction: 0.1, elapsed: 4.0, eta: None })
+        );
+        assert_eq!(parse_line("@phase disc x 4 -1"), None);
+        assert_eq!(
+            parse_line("@times disc 20.1 s (14%), total 148.0 s"),
+            Some(Line::Times("disc 20.1 s (14%), total 148.0 s".into()))
         );
         assert_eq!(parse_line("[12/400] clang"), None);
         assert_eq!(parse_line("@progress x"), None);
