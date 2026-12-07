@@ -101,6 +101,13 @@ arguments and environment, and where installs of the plain game are.
 - **Uninstall** copies the save (`nand`, `nand_online`) and `tvc.ini` to `<data>/saves/<id>/<time>` first.
 - Windows only for now. Add to Steam and Check files are not offered for these games yet.
 
+A TvC Ember release has two assets, neither with anything of the game:
+
+| Asset | Holds |
+|---|---|
+| `tvc-ember-<version>.zip` | `setup/tvcs-setup.exe` (TvC Stars' installer stub with the command line, no payload), `source/` (the TvC-Ember-Netplay tree to compile, with `third_party/`), `ember/` (`tvc_ember.dll`, `assets/`, `tvc-net.exe`), optional `build.json` (`{"cmake": ["-DNAME=value"]}`, the build options every player's build uses) |
+| `tvc-build-tools-<version>.zip` | `toolchain/` (llvm-mingw, CMake, Ninja, Python) and `dolphin/` (DolphinTool), as TvC Stars' installer bundles them |
+
 `egl-check disc <game> [path]` shows what the launcher reads from a disc or install; `egl-check disc-setup <game>
 disc|install|kept [path]` runs the whole setup without the window. For tests, `EMBER_GAMES_DATA=<folder>` moves the
 launcher's data folder and `EMBER_GAMES_RELEASES=<folder>` serves release lists (`<owner>@<repo>.json`, GitHub's format)
