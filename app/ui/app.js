@@ -356,20 +356,22 @@ async function discPickPath(kind) {
   if (path) await discCheck(path, "disc");
 }
 
+// from: "disc" or "install" (with path), "kept" (an update from the data the folder has, built only when
+// something changed) or "rebuild" (Build again: from that data, always built).
 async function discRun(id, from, path, thenPlay, tag) {
   const g = ov.games.find((x) => x.id === id);
   installing = id;
   renderDetail();
   openDialog(`<span class="eyebrow">${esc(g.name)}</span>
-    <h1>${from === "kept" ? "Updating" : "Setting up"} ${esc(g.modName)}</h1><div class="rule"></div>
+    <h1>${from === "kept" ? "Updating" : from === "rebuild" ? "Building" : "Setting up"} ${esc(g.modName)}${from === "rebuild" ? " again" : ""}</h1><div class="rule"></div>
     <div><div class="muted" id="disc-text">Starting…</div><div class="disc-detail" id="disc-detail"></div><div class="disc-detail" id="disc-time"></div></div>
     <div class="bar" role="progressbar" aria-label="Progress"><div id="disc-bar"></div></div>
     <ol class="steps">${DISC_STEPS.map((s, i) => `<li data-step="${i}"><span class="d"></span>${esc(s)}</li>`).join("")}</ol>
-    <p class="muted">Your disc${from === "install" ? " and the TvC Stars install are" : " is"} only read. Building again happens only when the mod's source or tools changed; your save and settings stay.</p>
+    <p class="muted">Your disc${from === "install" ? " and the TvC Stars install are" : " is"} only read. ${from === "rebuild" ? "The game is built again from the data it has" : "Building again happens only when the mod's source or tools changed"}; your save and settings stay.</p>
     <div class="buttons"><button class="btn ghost" data-disccancel="${esc(id)}">Cancel</button><button class="btn" data-close>Run in background</button></div>`);
   try {
     if (from === "kept") await invoke("install_mod", { id, tag: tag || null });
-    else await invoke("disc_setup", { id, from, path });
+    else await invoke("disc_setup", { id, from: from === "rebuild" ? "kept" : from, path });
     closeDialog();
     toast(tag ? `${g.modName} ${tag} is ready. Update brings the newest back.` : g.modName + " is ready.");
     await refresh();
@@ -380,7 +382,8 @@ async function discRun(id, from, path, thenPlay, tag) {
       ${cancelled ? "" : `<div class="note err">${esc(errText(e))}</div>`}
       <p class="muted">Only the launcher's own folder was written; your disc${from === "install" ? " and TvC Stars install" : ""} were only read. A version that was already set up is still there${from === "kept" ? "" : " unless the build replaced it"}.</p>
       <div class="buttons"><button class="btn" data-close>Close</button>
-      ${from === "kept" ? `<button class="btn primary" data-primary data-retry="${esc(id)}" data-retrytag="${esc(tag || "")}">Try again</button>`
+      ${from === "rebuild" ? `<button class="btn primary" data-primary data-do="rebuild">Build again</button>`
+        : from === "kept" ? `<button class="btn primary" data-primary data-retry="${esc(id)}" data-retrytag="${esc(tag || "")}">Try again</button>`
         : `<button class="btn primary" data-primary data-do="disc">Pick the disc again</button>`}</div>`);
   } finally {
     installing = null;
@@ -977,7 +980,7 @@ document.addEventListener("click", async (ev) => {
     case "options": return options(sel);
     case "data": return dataCheck(sel, false);
     case "disc": closeDialog(); return discSetup(sel);
-    case "rebuild": return discRun(sel, "kept", null, false, null);
+    case "rebuild": return discRun(sel, "rebuild", null, false, null);
   }
 });
 
