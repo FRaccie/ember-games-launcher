@@ -4,7 +4,7 @@
 //! launch option and swaps the game's exe for the mod's launcher whenever
 //! the game is started with -ember. Without -ember the game starts plain.
 
-use crate::catalog::Game;
+use crate::catalog::{Game, GameArgWhen};
 use crate::steam::{self, GameInstall};
 use crate::vdf;
 use std::path::{Path, PathBuf};
@@ -35,10 +35,19 @@ pub fn mod_dir(data: &Path, game: &Game, install: &GameInstall) -> PathBuf {
     }
 }
 
+/// The option naming the game folder, when this install's folder is passed to the mod.
+pub fn game_arg<'a>(game: &'a Game, install: &GameInstall) -> Option<&'a str> {
+    let arg = game.module.game_arg.as_deref()?;
+    match game.module.game_arg_when {
+        GameArgWhen::Always => Some(arg),
+        GameArgWhen::Picked => install.manual.then_some(arg),
+    }
+}
+
 /// The arguments the mod's launcher gets on Windows.
 pub fn windows_args(game: &Game, install: &GameInstall) -> Vec<String> {
-    match &game.module.game_arg {
-        Some(arg) => vec![arg.clone(), install.dir.to_string_lossy().into_owned()],
+    match game_arg(game, install) {
+        Some(arg) => vec![arg.to_string(), install.dir.to_string_lossy().into_owned()],
         None => Vec::new(),
     }
 }
@@ -123,7 +132,7 @@ pub fn write_wrapper(data: &Path, game: &Game, install: &GameInstall, dir: &Path
     let conf = format!(
         "GAME_EXE={exe}\nLAUNCHER={}\nGAME_ARG={}\n",
         launcher.display(),
-        game.module.game_arg.clone().unwrap_or_default()
+        game_arg(game, install).unwrap_or_default()
     );
     crate::install::write_atomic(&data.join(format!("launch/{}.conf", install.appid)), conf.as_bytes())?;
     Ok(wrapper)
@@ -204,6 +213,25 @@ pub fn launch_option_ready(steam_root: &Path, appid: u32, wrapper: &Path) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sfxt_gets_the_game_folder_only_when_the_player_picked_it() {
+        let c = crate::catalog::Catalog::bundled();
+        let install = |manual| GameInstall {
+            appid: 209120,
+            library: PathBuf::from("D:/Steam"),
+            dir: PathBuf::from("D:/Steam/steamapps/common/Street Fighter X Tekken"),
+            exe: PathBuf::from("D:/Steam/steamapps/common/Street Fighter X Tekken/SFTK.exe"),
+            manual,
+        };
+        let sfxt = c.game("sfxt").unwrap();
+        // Found in a Steam library: SFxT Ember starts the copy chosen on its own folder page.
+        assert!(windows_args(sfxt, &install(false)).is_empty());
+        assert_eq!(windows_args(sfxt, &install(true)), ["--game", "D:/Steam/steamapps/common/Street Fighter X Tekken"]);
+        // UMvC3 Ember looks for the game where it is told, found or picked.
+        let umvc3 = c.game("umvc3").unwrap();
+        assert_eq!(windows_args(umvc3, &install(false))[0], "--game");
+    }
 
     #[test]
     fn wrapper_goes_in_front_of_command_and_comes_out_again() {

@@ -129,7 +129,7 @@ and `local:` assets from that folder instead of GitHub.
 
 ## How starting works
 
-- **Windows:** the mod's launcher runs from the mod's folder, with `--game <folder>` when the mod takes it.
+- **Windows:** the mod's launcher runs from the mod's folder, with `--game <folder>` when the mod takes it. A mod that keeps its own choice of game folder (SFxT Ember, `gameArgWhen: picked`) gets it only for a folder the player picked in the launcher; otherwise it starts the copy chosen in the mod.
 - **Linux:** the mod goes inside the game's Proton prefix (`drive_c/EmberGames/<mod>`), as Ember's Steam Deck
   installers do. `steam-wrapper.sh` goes in front of the game's Steam launch option; when the game is started
   with `-ember` it swaps the game's exe for the mod's launcher inside the game's own Proton session. The game's

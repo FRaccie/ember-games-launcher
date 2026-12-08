@@ -145,7 +145,9 @@ function renderDetail() {
   if (g.disc) return renderDiscDetail(g, s);
   const l = latest[g.id];
   const rows = [];
-  rows.push(row("Game folder", g.game ? g.game.dir : "Not found in any Steam library", g.game ? "Change" : "Pick folder", 'data-do="find"'));
+  rows.push(row("Game folder", !g.game ? "Not found in any Steam library"
+    : g.modChoosesGame ? `${g.modName} starts the copy chosen in it (found here: ${g.game.dir})` : g.game.dir,
+    g.game ? "Change" : "Pick folder", 'data-do="find"'));
   if (g.versionLabel) rows.push(row("Version found", g.versionLabel + " (app " + g.game.appid + ")"));
   const have = g.installed ? g.installed.tag : "Not installed";
   const avail = !l ? "Checking…"
