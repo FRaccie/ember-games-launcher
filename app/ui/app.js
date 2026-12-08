@@ -802,7 +802,9 @@ async function pcCheck(id) {
   const list = items.length ? items.map((f) => `<div class="note ${f.level === "Problem" ? "err" : "warn"} stacked">
       <p><b>${tag[f.level]}</b> · ${esc(f.area)}: ${esc(f.text)}</p>${f.fix ? `<p class="muted">${esc(f.fix)}</p>` : ""}${fixBtn(f)}</div>`).join("")
     : `<div class="note">Nothing to fix was found.</div>`;
-  const fixable = items.filter((f) => f.action && f.action !== "check-files");
+  // Fix all leaves out what a player may use on purpose: those are fixed one at a time.
+  const optional = new Set(["gamebar-history-off", "gamebar-capture-off"]);
+  const fixable = items.filter((f) => f.action && f.action !== "check-files" && !optional.has(f.action));
   const undo = (v.undo || []).length ? `<span class="eyebrow">Changed by the launcher</span><div class="rows">${v.undo.map((a) => `
       <div class="row"><span class="v">${esc(a.label)}</span><button class="btn small" data-pcundo="${esc(a.id)}"${game}>Undo</button></div>`).join("")}</div>` : "";
   openDialog(`

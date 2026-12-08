@@ -67,7 +67,7 @@ function windowsGames() {
 const FR_FIXED = { level: "Problem", area: "Game settings", text: "Frame rate is VARIABLE, not FIXED.",
   fix: "In the game: Options > Display > Frame rate: FIXED. Matches desync without it.", action: "frame-rate-fixed" };
 const GAMEBAR = { level: "Problem", area: "Background", text: "Xbox Game Bar records in the background.",
-  fix: "Settings > Gaming > Captures > turn off \"Record what happened\": it records the game all the time.", action: "gamebar-history-off" };
+  fix: "It records the game all the time. Turn it off if you don't use it or the game crashes: Settings > Gaming > Captures > \"Record what happened\".", action: "gamebar-history-off" };
 const FSO = { level: "Check", area: "Game settings", text: "The game runs in Full Screen with Windows' fullscreen optimizations on.",
   fix: "Windows then composes the picture, which measured about a frame slower.", action: "fso-off" };
 const WIFI = { level: "Problem", area: "Network", text: "You are on Wi-Fi (5 GHz).",
