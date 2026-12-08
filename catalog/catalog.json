@@ -91,6 +91,7 @@
         "folder": "sfxt-ember",
         "launcher": "sfxt-ember-launcher.exe",
         "gameArg": "--game",
+        "gameArgWhen": "picked",
         "art": {
           "icon": "assets/brand/sfxt-ember-icon.png",
           "wide": "assets/brand/sfxt-ember-wide.png",

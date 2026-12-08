@@ -169,6 +169,11 @@ pub struct Mod {
     /// The launcher's option that names the game folder, when it has one.
     #[serde(default)]
     pub game_arg: Option<String>,
+    /// When `game_arg` is passed: always (the folder found), or only for a folder the player picked
+    /// in the launcher, when the mod keeps its own choice (SFxT: the game folder is the one chosen
+    /// on its folder page, and `--game` would override it with a Steam copy).
+    #[serde(default)]
+    pub game_arg_when: GameArgWhen,
     #[serde(default)]
     pub art: Art,
     pub channels: Vec<Channel>,
@@ -181,6 +186,14 @@ pub struct Mod {
     /// Game data the mod lines up (SFxT): checked and patched by the launcher.
     #[serde(default)]
     pub edition: Option<Edition>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GameArgWhen {
+    #[default]
+    Always,
+    Picked,
 }
 
 /// The game data a mod expects, listed by a manifest inside the mod's package.
