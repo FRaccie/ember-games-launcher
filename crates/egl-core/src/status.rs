@@ -57,6 +57,8 @@ pub struct DiscStatus {
     pub game_dir: Option<PathBuf>,
     /// The disc the built game is (from its data).
     pub built_disc: Option<String>,
+    /// Installed and its game exe is there (false after a cancelled or failed rebuild).
+    pub built: bool,
     /// This system can build it (Windows).
     pub supported: bool,
 }
@@ -90,9 +92,15 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
         .iter()
         .map(|g| {
             let found = locate(g, state, &roots);
-            let mut installed = state.mods.get(&g.id).filter(|m| m.dir.join(&g.module.launcher).is_file()).cloned();
+            // A disc game stays installed while its folder is there, built or not: a cancelled or
+            // failed rebuild leaves no exe, and the card must still offer Build again and Uninstall.
+            let mut installed = state
+                .mods
+                .get(&g.id)
+                .filter(|m| m.dir.join(&g.module.launcher).is_file() || (g.disc.is_some() && m.dir.is_dir()))
+                .cloned();
             let mut changed_outside = false;
-            if let Some(m) = installed.as_mut() {
+            if let Some(m) = installed.as_mut().filter(|m| m.dir.join(&g.module.launcher).is_file()) {
                 let now = crate::package::crc_of(&m.dir.join(&g.module.launcher)).ok();
                 changed_outside = m.launcher_crc.is_some() && now != m.launcher_crc;
                 // The files' own version beats the record (the mod's updater may have run).
@@ -133,6 +141,7 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
                         .and_then(|gd| crate::disc::game_data(gd, &d.build.data_dirs))
                         .and_then(|(_, data)| crate::disc::data_id(&data)),
                     game_dir,
+                    built: installed.as_ref().is_some_and(|m| m.dir.join(&g.module.launcher).is_file()),
                     supported: cfg!(windows),
                 }
             });
