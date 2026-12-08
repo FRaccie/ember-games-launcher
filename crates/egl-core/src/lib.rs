@@ -17,4 +17,5 @@ pub mod shortcuts;
 pub mod status;
 pub mod steam;
 pub mod steamedit;
+pub mod tvcini;
 pub mod vdf;

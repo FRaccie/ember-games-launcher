@@ -118,6 +118,7 @@ function renderDiscDetail(g, s) {
   rows.push(row("Mod version", g.installed ? `${have} installed · newest ${avail}` : `${have} · newest ${avail}`, l && l.release ? "What changed" : "", 'data-do="notes"'));
   rows.push(row("Channel", channelLabel(g), g.channels.length > 1 ? "‹ " + channelLabel(g) + " ›" : "", 'data-do="channel"'));
   if (g.installed) rows.push(row("Mod folder", g.installed.dir, "Open", 'data-folder="mod"'));
+  if (g.installed && g.installed.build) rows.push(row("Graphics", gfxText(g.id), "Change…", 'data-do="graphics"'));
   rows.push(row("Runs with", d.supported ? "Windows, built on this PC from your disc" : "Windows (Linux is not supported yet)"));
   let note = "";
   if (!g.installed) note = `<div class="note">The game is not downloaded. ${esc(g.modName)} is built on this PC from your own disc: the launcher downloads only the mod and its build tools, then reads your disc and compiles the game. It needs: ${esc(d.label)}.</div>`;
@@ -339,6 +340,40 @@ function discDraw() {
     <button class="btn primary" data-primary data-discgo ${ok ? "" : "disabled"}>Build</button></div>`);
 }
 
+// ---- graphics presets (tvc.ini), changed while the game is closed ----
+const gfx = {};
+function gfxText(id) {
+  const x = gfx[id];
+  if (x === undefined) { gfxLoad(id); return "…"; }
+  if (!x) return "Not known";
+  const p = x.presets.find((q) => q.id === x.preset);
+  return p ? `${p.label} · ${p.detail}` : `Custom · resolution ${x.values.scale}x, antialiasing ${x.values.msaa}x, texture filtering ${x.values.aniso}x`;
+}
+async function gfxLoad(id) {
+  gfx[id] = null;
+  try { gfx[id] = await invoke("tvc_graphics", { id }); } catch (e) { gfx[id] = null; }
+  if (sel === id) renderDetail();
+}
+function gfxOpen(id) {
+  const g = ov.games.find((x) => x.id === id);
+  const x = gfx[id];
+  if (!x) return toast("The game's settings cannot be read yet.");
+  const renderer = { 0: "OpenGL", 1: "Vulkan", 2: "DirectX 11" }[x.renderer] || "renderer " + x.renderer;
+  openDialog(`<span class="eyebrow">${esc(g.name)}</span><h1>Graphics</h1><div class="rule"></div>
+    <p class="muted">Sets the game's resolution, antialiasing and texture filtering in tvc.ini. The renderer (${esc(renderer)}), controls and other settings stay. It applies the next time the game starts; the game's F1 menu changes the same settings.</p>
+    <div class="stack">${x.presets.map((p) => `<button class="pick ${x.preset === p.id ? "on" : ""}" data-gfx="${esc(p.id)}">
+      <span class="box" aria-hidden="true">${x.preset === p.id ? "✓" : ""}</span>
+      <span class="txt"><span>${esc(p.label)}</span><span class="where">${esc(p.detail)}</span></span></button>`).join("")}</div>
+    ${x.preset ? "" : `<div class="note">Now: Custom (resolution ${x.values.scale}x, antialiasing ${x.values.msaa}x, texture filtering ${x.values.aniso}x, set in the F1 menu or tvc.ini). A preset replaces these three.</div>`}
+    <div class="buttons"><button class="btn" data-close data-primary>Done</button></div>`);
+}
+async function gfxSet(preset) {
+  try { gfx[sel] = await invoke("tvc_graphics_set", { id: sel, preset }); } catch (e) { return toast(errText(e)); }
+  gfxOpen(sel);
+  renderDetail();
+  toast("Saved. It applies the next time the game starts.");
+}
+
 async function discCheck(path, from) {
   discPick.path = path;
   discPick.from = from;
@@ -374,6 +409,7 @@ async function discRun(id, from, path, thenPlay, tag) {
     else await invoke("disc_setup", { id, from: from === "rebuild" ? "kept" : from, path });
     closeDialog();
     toast(tag ? `${g.modName} ${tag} is ready. Update brings the newest back.` : g.modName + " is ready.");
+    delete gfx[id];
     await refresh();
     if (thenPlay) await play(id);
   } catch (e) {
@@ -958,6 +994,7 @@ document.addEventListener("click", async (ev) => {
   if (d.uninstallYes) { closeDialog(); const was = ov.games.find((g) => g.id === d.uninstallYes); try { const kept = await invoke("uninstall_mod", { id: d.uninstallYes }); toast(was && was.installed && was.installed.adopted ? "The launcher no longer manages it." : kept ? "Uninstalled. Your save is kept in " + kept + "." : "Uninstalled."); } catch (e) { toast(errText(e)); } return refresh(); }
   if (d.doDialog === "find") { closeDialog(); return findFolder(sel); }
   if (d.doDialog === "disc") { closeDialog(); return discSetup(sel); }
+  if (d.gfx) return gfxSet(d.gfx);
   if (d.discpick) return discPickPath(d.discpick);
   if (d.discinstall !== undefined) { const c = ov.games.find((g) => g.id === discPick.id).disc.installs[+d.discinstall]; return c && discCheck(c.path, "install"); }
   if (d.discgo !== undefined) { const p = discPick; closeDialog(); return discRun(p.id, p.from, p.path); }
@@ -981,6 +1018,7 @@ document.addEventListener("click", async (ev) => {
     case "data": return dataCheck(sel, false);
     case "disc": closeDialog(); return discSetup(sel);
     case "rebuild": return discRun(sel, "rebuild", null, false, null);
+    case "graphics": return gfxOpen(sel);
   }
 });
 
