@@ -15,6 +15,7 @@
     </div>
     <nav role="tablist" aria-label="Sections">
       <button role="tab" data-tab="library" aria-selected="true">Library</button>
+      <button role="tab" data-tab="rooms" aria-selected="false">Rooms</button>
       <button role="tab" data-tab="logs" aria-selected="false">Logs</button>
       <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
     </nav>
@@ -33,6 +34,24 @@
         </div>
       </aside>
       <main id="detail" aria-live="polite"></main>
+    </section>
+
+    <section class="view" id="view-rooms">
+      <div class="page">
+        <div><h2>Public rooms</h2><div class="rule"></div>
+          <p class="muted">The rooms open right now in Ember: the same list as embernetplay.link/rooms and the rooms channels on Ember's Discord.</p></div>
+        <div class="actions" id="rooms-games" aria-label="Game"></div>
+        <div class="actions rooms-tools">
+          <div class="actions" id="rooms-areas" aria-label="Area"></div>
+          <button class="btn small room-filter" id="rooms-open-only" aria-pressed="false">Open seats only</button>
+          <span class="grow"></span>
+          <span class="muted" id="rooms-age"></span>
+          <button class="btn small" id="rooms-refresh">Refresh</button>
+        </div>
+        <div id="rooms-note"></div>
+        <div class="muted" id="rooms-summary" aria-live="polite"></div>
+        <div class="room-grid" id="rooms-list"></div>
+      </div>
     </section>
 
     <section class="view" id="view-logs">

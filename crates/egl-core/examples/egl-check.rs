@@ -9,6 +9,7 @@
 //!                        (writes into the launcher's data folder: use EMBER_GAMES_DATA for tests)
 //!   egl-check identify <game> <dir> [cache]
 //!                        which release a copy is (GitHub, range requests) and how its files compare
+//!   egl-check rooms [game]  the public rooms Ember's bridge lists, as the Rooms tab reads them
 //! Nothing is written or installed, apart from what unpack and disc-setup say. EMBER_GAMES_REPO applies.
 
 use egl_core::catalog::Catalog;
@@ -183,6 +184,43 @@ async fn main() {
                 _ => {}
             }
             println!("on for {:?}", egl_core::decklayout::status(&root));
+        }
+        Some("rooms") => {
+            let http = install::client();
+            let want = std::env::args().nth(2);
+            for g in catalog.games.iter().filter(|g| g.rooms.is_some() && want.as_ref().is_none_or(|w| *w == g.id)) {
+                match egl_core::rooms::fetch(&http, g).await {
+                    Ok(l) => {
+                        println!(
+                            "{:6} {} listed {} · {} rooms, {} left out",
+                            g.id,
+                            l.bridge,
+                            l.listed_at,
+                            l.rooms.len(),
+                            l.dropped
+                        );
+                        for r in &l.rooms {
+                            println!(
+                                "       {:2}/{:<2} {:5} {:28} {:20} {:24} {}",
+                                r.members,
+                                r.capacity,
+                                if r.open {
+                                    "open"
+                                } else if r.locked {
+                                    "lock"
+                                } else {
+                                    "full"
+                                },
+                                r.name,
+                                r.host,
+                                r.place,
+                                r.rules.join(", ")
+                            );
+                        }
+                    }
+                    Err(e) => println!("{:6} ERROR {e}", g.id),
+                }
+            }
         }
         Some("scan") => {
             println!("steam roots: {:?}", steam::steam_roots());
@@ -432,6 +470,6 @@ async fn main() {
                 }
             }
         }
-        _ => eprintln!("usage: egl-check releases|scan|disc|disc-setup|unpack <zip> <dest> <launcher>"),
+        _ => eprintln!("usage: egl-check releases|scan|rooms|disc|disc-setup|unpack <zip> <dest> <launcher>"),
     }
 }

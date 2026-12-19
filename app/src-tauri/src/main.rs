@@ -6,8 +6,8 @@
 use egl_core::catalog::Catalog;
 use egl_core::install::{self, Installed, State};
 use egl_core::{
-    decklayout, disc, edition, existing, feed, launch, logs, package, pccheck, releases, shortcuts, status, steam,
-    steamedit,
+    decklayout, disc, edition, existing, feed, launch, logs, package, pccheck, releases, rooms, shortcuts, status,
+    steam, steamedit,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -29,6 +29,8 @@ struct App {
     busy: Mutex<Vec<String>>,
     /// Games being built from the player's disc, so a build can be cancelled.
     building: Mutex<HashMap<String, Arc<disc::Running>>>,
+    /// The last public room list of each game, so Join opens only a room it showed.
+    rooms_seen: Mutex<HashMap<String, rooms::RoomList>>,
 }
 
 impl App {
@@ -1206,6 +1208,59 @@ fn open_release_page(app: tauri::State<App>, url: String) -> Res<()> {
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------------------ public rooms
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomsView {
+    game: String,
+    /// None when the list could not be had; `error` says why.
+    list: Option<rooms::RoomList>,
+    error: Option<String>,
+    /// Windows knows the game's room links, so Join opens its Ember.
+    handler: bool,
+}
+
+/// The public rooms of one game. An offline PC or a bridge that does not answer is not an error:
+/// the page shows `error` and keeps the last list.
+#[tauri::command]
+async fn public_rooms(app: tauri::State<'_, App>, game: String) -> Res<RoomsView> {
+    let g = app.game(&game)?;
+    let feed = g.rooms.as_ref().ok_or_else(|| format!("{} lists no public rooms", g.name))?;
+    let handler = rooms::scheme_registered(&feed.link_scheme);
+    let (list, error) = match rooms::fetch(&app.http, &g).await {
+        Ok(l) => {
+            app.rooms_seen.lock().unwrap().insert(game.clone(), l.clone());
+            (Some(l), None)
+        }
+        Err(e) => (None, Some(e.to_string())),
+    };
+    Ok(RoomsView { game, list, error, handler })
+}
+
+/// Opens a room in the game's Ember through the link Windows has a handler for. The room must be
+/// one of the game's last list, and the link is built here from its checked ids and the catalog's
+/// scheme, never taken from the page.
+#[tauri::command]
+fn join_room(app: tauri::State<App>, game: String, bridge: String, room: String) -> Res<()> {
+    let g = app.game(&game)?;
+    let feed = g.rooms.as_ref().ok_or_else(|| format!("{} lists no public rooms", g.name))?;
+    let listed = app
+        .rooms_seen
+        .lock()
+        .unwrap()
+        .get(&game)
+        .is_some_and(|l| l.bridge == bridge && l.rooms.iter().any(|r| r.id == room));
+    if !listed {
+        return Err("that room is no longer in the list; refresh and try again".into());
+    }
+    let link = rooms::join_link(&feed.link_scheme, &bridge, &room).ok_or("not a room of the list")?;
+    if !rooms::scheme_registered(&feed.link_scheme) {
+        return Err(format!("{} cannot open room links on this PC; use Copy link", g.module.name));
+    }
+    tauri_plugin_opener::open_url(&link, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// The newest catalog: the launcher repo's when it answers and parses, else
 /// the last one fetched, else the copy built in. EMBER_GAMES_CATALOG names a
 /// catalog file to use instead, to try a catalog change before publishing it. Whichever it is,
@@ -1438,6 +1493,7 @@ fn main() {
             feed: feed::Feed::new(data.join("release-lists")),
             busy: Mutex::new(Vec::new()),
             building: Mutex::new(HashMap::new()),
+            rooms_seen: Mutex::new(HashMap::new()),
         })
         .setup(move |app| {
             #[cfg(windows)]
@@ -1506,7 +1562,9 @@ fn main() {
             crash_check,
             crash_ack,
             ember_settings,
-            ember_setting_set
+            ember_setting_set,
+            public_rooms,
+            join_room
         ])
         .build(tauri::generate_context!())
         .expect("error while starting the Ember Games Launcher")

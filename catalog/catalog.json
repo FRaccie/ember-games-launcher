@@ -5,6 +5,10 @@
       "id": "usf4",
       "name": "Ultra Street Fighter IV",
       "short": "USF4",
+      "rooms": {
+        "feed": "https://embernetplay.link/rooms.json",
+        "linkScheme": "ember"
+      },
       "steam": [
         {
           "appid": 45760,
@@ -67,6 +71,10 @@
       "id": "sfxt",
       "name": "Street Fighter X Tekken",
       "short": "SFxT",
+      "rooms": {
+        "feed": "https://embernetplay.link/rooms-sfxt.json",
+        "linkScheme": "ember-sfxt"
+      },
       "steam": [
         {
           "appid": 55550,
@@ -189,6 +197,10 @@
       "id": "sfv",
       "name": "Street Fighter V",
       "short": "SFV",
+      "rooms": {
+        "feed": "https://embernetplay.link/rooms-sfv.json",
+        "linkScheme": "ember-sfv"
+      },
       "steam": [
         {
           "appid": 310950,

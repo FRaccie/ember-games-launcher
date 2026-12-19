@@ -204,6 +204,7 @@ async function refresh() {
   renderList();
   renderDetail();
   renderSettings();
+  if (roomsOn()) { roomsPickGame(); renderRooms(); }
 }
 
 const recheck = {};      // id -> timer that looks again when GitHub's limit opens
@@ -924,6 +925,330 @@ async function deckLayoutDo(on) {
   renderSettings();
 }
 
+// ---- public rooms ----
+// The rooms Ember's bridge lists for one game (rooms.rs), refreshed every 20 s while the tab is shown
+// and the window has focus. Room and host names are players' own words: they only go in as text.
+
+const ROOMS_EVERY = 20_000;
+const AREA_ORDER = ["naw", "nac", "nae", "cam", "sam", "euw", "eue", "mea", "sas", "eas", "sea", "oce"];
+const rooms = {
+  game: null,       // the game shown
+  view: null,       // the last answer for that game: { list, error, handler }
+  list: null,       // the last list that came (kept when a refresh fails)
+  listGame: null,   // the game that list is of
+  gotAt: 0,         // Date.now() when that list came
+  skew: 0,          // bridge clock minus this PC's clock, in seconds
+  triedAt: 0,       // Date.now() when the last look finished
+  loading: false,
+  area: "",         // "" = all areas
+  openOnly: false,
+  drawn: null,      // what the cards on screen were drawn from (unchanged: only the ages change)
+};
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function elButton(cls, text, data) {
+  const b = el("button", cls, text);
+  b.type = "button";
+  for (const [k, v] of Object.entries(data || {})) b.dataset[k] = v;
+  return b;
+}
+
+const roomsOn = () => $("#view-rooms").classList.contains("on");
+const roomGames = () => (ov ? ov.games.filter((g) => g.rooms) : []);
+// The mod is on this PC: installed by the launcher, or a copy it found.
+const hasMod = (g) => !!(g.installed || (g.existing && g.existing.length));
+const roomsGame = () => roomGames().find((g) => g.id === rooms.game);
+
+function roomAge(seconds) {
+  const minutes = Math.max(1, Math.floor(seconds / 60));
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h";
+}
+const bridgeNow = () => Math.floor(Date.now() / 1000) + rooms.skew;
+
+// The game shown stays while it lists rooms; else the Library's, an installed one, or the first.
+function roomsPickGame() {
+  const list = roomGames();
+  if (list.some((g) => g.id === rooms.game)) return;
+  const lib = list.find((g) => g.id === sel);
+  const id = (lib || list.find(hasMod) || list[0] || {}).id || null;
+  if (rooms.game === null) rooms.game = id;
+  else roomsSetGame(id);  // the shown game left the list: nothing of its list may stay on screen
+}
+
+function roomsGameButtons() {
+  const box = $("#rooms-games");
+  box.replaceChildren(...roomGames().map((g) => {
+    const b = elButton("btn small room-filter", g.name, { roomsGame: g.id });
+    b.setAttribute("aria-pressed", String(g.id === rooms.game));
+    b.append(el("span", "chip " + (hasMod(g) ? "ok" : ""), hasMod(g) ? "Installed" : "Not installed"));
+    return b;
+  }));
+}
+
+function roomsAreaButtons(list) {
+  const seen = new Set(list.map((r) => r.area).filter(Boolean));
+  if (rooms.area) seen.add(rooms.area);
+  const names = Object.fromEntries(list.filter((r) => r.area).map((r) => [r.area, r.place]));
+  const all = elButton("btn small room-filter", "All areas", { roomsArea: "" });
+  const buttons = [all, ...AREA_ORDER.filter((a) => seen.has(a)).map((a) => elButton("btn small room-filter", names[a] || a, { roomsArea: a }))];
+  buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.roomsArea === rooms.area)));
+  $("#rooms-areas").replaceChildren(...buttons);
+  $("#rooms-open-only").setAttribute("aria-pressed", String(rooms.openOnly));
+}
+
+// What Join can do for this game here, said once above the cards. "unknown" until the first answer
+// says whether Windows knows the game's room links: no note then, and no Join yet.
+function roomsJoinMode(g) {
+  if (!hasMod(g)) return "missing";
+  if (ov.platform === "linux") return "linux";
+  if (!rooms.view || rooms.view.handler == null) return "unknown";
+  return rooms.view.handler ? "open" : "nohandler";
+}
+
+function roomsNote(g) {
+  const box = $("#rooms-note");
+  const mode = roomsJoinMode(g);
+  if (mode === "open" || mode === "unknown") return box.replaceChildren();
+  const note = el("div", "note warn stacked");
+  const say = {
+    missing: `${g.modName} is not installed, so you cannot join from here yet. Install it in the Library; until then Copy link gives you a room's link to share.`,
+    linux: `On Linux ${g.modName} runs inside Steam's Proton, and a room link cannot be handed to it from here. Copy a room's link, start ${g.modName} with Play in the Library, and paste the link in ${g.modName} under Online play, Public rooms.`,
+    nohandler: `${g.modName} has not set up room links on this PC yet, so Join cannot open it. Start ${g.modName} once with Play in the Library, then come back. Until then, Copy a room's link and paste it in ${g.modName} under Online play, Public rooms.`,
+  }[mode];
+  note.append(el("p", "", say));
+  if (mode === "missing") {
+    const btns = el("div", "buttons");
+    btns.append(elButton("btn small", "Go to Library", { roomsLibrary: g.id }));
+    note.append(btns);
+  }
+  box.replaceChildren(note);
+}
+
+function roomCard(g, r, canJoin) {
+  const card = el("article", "room-card" + (r.open ? "" : " dimmed"));
+  card.setAttribute("aria-label", r.name);
+  const head = el("div", "room-head");
+  const titles = el("div", "room-titles");
+  titles.append(el("h3", "room-name", r.name));
+  const meta = [r.host, r.place].filter(Boolean).join(" · ");
+  if (meta) titles.append(el("p", "room-meta", meta));
+  const seats = el("div", "room-seats");
+  if (r.capacity > 0) {
+    seats.setAttribute("aria-label", `${r.members} of ${r.capacity} seats taken`);
+    seats.append(el("span", "room-count", `${r.members}/${r.capacity}`));
+    const bar = el("span", "room-bar");
+    const fill = el("span");
+    fill.style.width = Math.min(100, Math.round((100 * r.members) / r.capacity)) + "%";
+    bar.append(fill);
+    seats.append(bar);
+  } else {
+    // Capacity 0: the room has no seat limit.
+    seats.setAttribute("aria-label", `${r.members} in the room, no seat limit`);
+    seats.append(el("span", "room-count", `${r.members} in`), el("span", "muted", "no limit"));
+  }
+  head.append(titles, seats);
+
+  const chips = el("div", "room-chips");
+  if (r.kind !== "Classic") chips.append(el("span", "chip wait", r.kind));
+  r.rules.forEach((t) => chips.append(el("span", "chip", t)));
+  if (r.tablesPlaying > 0) chips.append(el("span", "chip ok", r.tablesPlaying === 1 ? "1 table playing" : `${r.tablesPlaying} tables playing`));
+  if (r.wiredOnly) chips.append(el("span", "chip", "Wired only"));
+  if (r.locked) chips.append(el("span", "chip bad", "Locked"));
+  else if (r.full) chips.append(el("span", "chip bad", "Full"));
+
+  const foot = el("div", "room-foot");
+  if (r.createdAt) {
+    const age = el("span", "muted room-age", "Open for " + roomAge(Math.max(0, bridgeNow() - r.createdAt)));
+    age.dataset.created = String(r.createdAt);
+    foot.append(age);
+  }
+  foot.append(el("span", "grow"));
+  foot.append(elButton("btn", "Copy link", { roomCopy: r.id }));
+  if (r.open && canJoin) foot.append(elButton("btn primary", "Join", { roomJoin: r.id }));
+  card.append(head, chips, foot);
+  return card;
+}
+
+function roomsMessage(title, detail) {
+  const n = el("div", "room-card message");
+  n.append(el("b", "", title));
+  if (detail) n.append(el("p", "muted", detail));
+  return n;
+}
+
+function roomsAgeText() {
+  if (!rooms.gotAt) return "";
+  const s = Math.max(0, Math.round((Date.now() - rooms.gotAt) / 1000));
+  return "Updated " + (s < 60 ? s + " s" : roomAge(s)) + " ago";
+}
+
+// Refresh says when a look is on its way (pressing it then does nothing). It stays enabled so a
+// gamepad keeps its focus.
+function roomsBusy() {
+  const b = $("#rooms-refresh");
+  b.textContent = rooms.loading ? "Refreshing…" : "Refresh";
+  b.setAttribute("aria-busy", String(rooms.loading));
+}
+
+function roomsAges() {
+  $("#rooms-age").textContent = roomsAgeText();
+  for (const n of document.querySelectorAll("#rooms-list .room-age")) {
+    const t = "Open for " + roomAge(Math.max(0, bridgeNow() - Number(n.dataset.created)));
+    if (n.textContent !== t) n.textContent = t;
+  }
+}
+
+// The control that has the focus in the Rooms tab, as a selector that finds it again once redrawn.
+function roomsFocusKey() {
+  const a = document.activeElement;
+  if (!a || !$("#view-rooms").contains(a)) return null;
+  if (a.id) return "#" + CSS.escape(a.id);
+  for (const k of ["roomsGame", "roomsArea", "roomJoin", "roomCopy", "roomsLibrary"]) {
+    if (a.dataset[k] !== undefined) return `[data-${k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())}="${CSS.escape(a.dataset[k])}"]`;
+  }
+  return "";
+}
+
+// Where the focus was in the room list: the room and its card's place, to find again once redrawn.
+function roomsFocusSpot() {
+  const a = document.activeElement;
+  const card = a && a.closest && a.closest("#rooms-list .room-card");
+  if (!card) return null;
+  const cards = [...document.querySelectorAll("#rooms-list .room-card")];
+  return { room: a.dataset.roomJoin || a.dataset.roomCopy || null, join: !!a.dataset.roomJoin, index: cards.indexOf(card) };
+}
+
+// After a redraw the focus stays on the same control; when it is gone (a room filled up or closed,
+// an area left the list), on the nearest one: the same room's other button, the card at the same
+// place, the chosen area, then Refresh. So a gamepad press never lands on another room by surprise.
+function renderRooms() {
+  const focus = roomsFocusKey();
+  const spot = roomsFocusSpot();
+  drawRooms();
+  if (focus === null) return;
+  const q = (s) => document.querySelector("#view-rooms " + s);
+  let again = focus && q(focus);
+  if (!again && spot) {
+    if (spot.room) again = q(`[data-room-join="${CSS.escape(spot.room)}"]`) || q(`[data-room-copy="${CSS.escape(spot.room)}"]`);
+    const cards = document.querySelectorAll("#rooms-list .room-card");
+    const card = !again && cards.length ? cards[Math.min(spot.index, cards.length - 1)] : null;
+    if (card) again = (spot.join && card.querySelector("[data-room-join]")) || card.querySelector("button");
+  }
+  if (!again && focus.startsWith("[data-rooms-area")) again = q('#rooms-areas [aria-pressed="true"]') || q("#rooms-areas button");
+  if (!again && focus.startsWith("[data-rooms-game")) again = q('#rooms-games [aria-pressed="true"]') || q("#rooms-games button");
+  again = again || $("#rooms-refresh");
+  if (again !== document.activeElement) again.focus();
+}
+
+function drawRooms() {
+  const g = roomsGame();
+  roomsGameButtons();
+  const box = $("#rooms-list");
+  if (!g) {
+    box.replaceChildren(roomsMessage("No game in the catalog lists public rooms."));
+    return;
+  }
+  roomsNote(g);
+  const err = rooms.view && rooms.view.error;
+  // Only a list of this game: never another game's rooms under this game's name.
+  const list = rooms.list && rooms.listGame === g.id ? rooms.list.rooms : null;
+  roomsAreaButtons(list || []);
+  // Same list, same filters, same note: keep the cards (and the focus on them), only the ages move.
+  const key = JSON.stringify([g.id, list, rooms.area, rooms.openOnly, roomsJoinMode(g), !!err, !list && rooms.loading]);
+  if (key === rooms.drawn) return roomsAges();
+  rooms.drawn = key;
+  const players = (list || []).reduce((n, r) => n + r.members, 0);
+  $("#rooms-summary").textContent = !list ? "" : (list.length === 0 ? "No rooms open" :
+    `${list.length} room${list.length === 1 ? "" : "s"}, ${players} player${players === 1 ? "" : "s"}`) +
+    (err ? `. Could not refresh (${err}); showing the last list.` : "") +
+    (rooms.list.dropped ? ` ${rooms.list.dropped} more room${rooms.list.dropped === 1 ? "" : "s"} could not be shown.` : "");
+  if (!list) {
+    box.replaceChildren(roomsMessage(rooms.loading ? "Looking for rooms…" : "The room list is not available right now.",
+      err ? `${err[0].toUpperCase()}${err.slice(1)}. Try again in a minute, or look in ${g.modName} under Online play, Public rooms.` : ""));
+  } else {
+    const shown = list.filter((r) => (!rooms.area || r.area === rooms.area) && (!rooms.openOnly || r.open));
+    const canJoin = roomsJoinMode(g) === "open";
+    if (!list.length) box.replaceChildren(roomsMessage("No public rooms are open right now.", `Open one in ${g.modName}: Online play, Public rooms, Create room. It shows here as soon as you are in it.`));
+    else if (!shown.length) box.replaceChildren(roomsMessage("No rooms match these filters.", "Choose All areas, or turn off Open seats only."));
+    else box.replaceChildren(...shown.map((r) => roomCard(g, r, canJoin)));
+  }
+  roomsAges();
+}
+
+async function roomsLoad() {
+  const id = rooms.game;
+  if (!id || rooms.loading) return;
+  rooms.loading = true;
+  roomsBusy();
+  roomsAges();
+  let v;
+  try { v = await invoke("public_rooms", { game: id }); }
+  catch (e) { v = { list: null, error: errText(e), handler: rooms.view ? rooms.view.handler : null }; }
+  rooms.loading = false;
+  roomsBusy();
+  rooms.triedAt = Date.now();
+  if (id !== rooms.game) return roomsLoad();  // the player chose another game while it was on its way
+  rooms.view = v;
+  if (v.list) {
+    rooms.list = v.list;
+    rooms.listGame = id;
+    rooms.gotAt = Date.now();
+    rooms.skew = v.list.listedAt ? v.list.listedAt - Math.floor(rooms.gotAt / 1000) : 0;
+  }
+  if (roomsOn()) renderRooms();
+}
+
+function roomsShow() {
+  roomsPickGame();
+  if (!rooms.loading && Date.now() - rooms.triedAt > 3000) roomsLoad();
+  renderRooms();
+}
+
+function roomsSetGame(id) {
+  if (id === rooms.game) return;
+  rooms.game = id;
+  rooms.view = null; rooms.list = null; rooms.listGame = null; rooms.gotAt = 0; rooms.area = ""; rooms.drawn = null; rooms.triedAt = 0;
+  roomsLoad();
+  renderRooms();
+}
+
+// The room of the list on screen, when that list is the shown game's.
+function roomsFind(g, id) {
+  return g && rooms.list && rooms.listGame === g.id ? rooms.list.rooms.find((x) => x.id === id) : null;
+}
+
+async function roomsJoin(id) {
+  const g = roomsGame();
+  const r = roomsFind(g, id);
+  if (!r) return;
+  try {
+    await invoke("join_room", { game: g.id, bridge: rooms.list.bridge, room: r.id });
+    toast(`Opening ${g.modName} for "${r.name}". If nothing happens, start ${g.modName} once, or use Copy link.`);
+  } catch (e) { toast(errText(e)); }
+}
+
+function roomsCopy(id) {
+  const g = roomsGame();
+  const r = roomsFind(g, id);
+  if (!r) return;
+  navigator.clipboard.writeText(r.share).then(
+    () => toast(`Room link copied. Paste it in ${g.modName} under Public rooms, or send it to a friend.`),
+    () => toast("Copy failed. The room link is " + r.share));
+}
+
+// The clock: ages every second; a new look every 20 s, only while the tab is shown and the window has focus.
+setInterval(() => {
+  if (!roomsOn()) return;
+  roomsAges();
+  if (document.hasFocus() && !document.hidden && !rooms.loading && Date.now() - rooms.triedAt >= ROOMS_EVERY) roomsLoad();
+}, 1000);
+window.addEventListener("focus", () => { if (roomsOn() && Date.now() - rooms.triedAt >= ROOMS_EVERY) roomsLoad(); });
+
 // ---- tabs and input ----
 
 function showTab(name) {
@@ -931,6 +1256,7 @@ function showTab(name) {
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + name));
   applyTheme();
   if (name === "logs") renderLogs();
+  if (name === "rooms") roomsShow();
   const first = document.querySelector(".view.on button:not(:disabled)");
   if (first) first.focus();
 }
@@ -945,6 +1271,13 @@ document.addEventListener("click", async (ev) => {
   if (!t) return;
   const d = t.dataset;
   if (d.tab) return showTab(d.tab);
+  if (d.roomsGame) return roomsSetGame(d.roomsGame);
+  if (d.roomsArea !== undefined) { rooms.area = d.roomsArea; return renderRooms(); }
+  if (d.roomJoin) return roomsJoin(d.roomJoin);
+  if (d.roomCopy) return roomsCopy(d.roomCopy);
+  if (d.roomsLibrary) { sel = d.roomsLibrary; showTab("library"); renderList(); renderDetail(); return focusSelected(); }
+  if (t.id === "rooms-refresh") return roomsLoad();
+  if (t.id === "rooms-open-only") { rooms.openOnly = !rooms.openOnly; return renderRooms(); }
   if (d.launcherUpdate === "install") return installLauncherUpdate();
   if (d.launcherUpdate === "notes") return invoke("open_release_page", { url: launcherUpdate.page }).catch((e) => toast(errText(e)));
   if (d.game) { sel = d.game; renderList(); renderDetail(); focusSelected(); return; }
