@@ -19,6 +19,14 @@ mod linux;
 #[cfg(windows)]
 mod win;
 
+/// The graphics cards by the names their drivers give them; empty on Linux, which knows only their ids.
+pub fn gpu_names() -> Vec<String> {
+    #[cfg(windows)]
+    return win::gpu_names();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 pub use render::render;
 pub use rules::findings;
 pub use usf4::{parse_config_ini, parse_sessions, Session};

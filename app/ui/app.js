@@ -553,7 +553,8 @@ function options(id) {
       ${g.disc ? (g.installed ? `<button class="btn" data-do-dialog="disc">Use another disc…</button>` : "") : `<button class="btn" data-do-dialog="find">Change game folder</button>`}
       ${g.installed ? `<button class="btn" data-bundle="${esc(id)}">Zip new logs</button>` : ""}
       ${g.installed ? `<button class="btn" data-back="${esc(id)}">Previous version…</button>` : ""}
-      ${g.installed && id === "usf4" ? `<button class="btn" data-ecfg-open="${esc(id)}">Ember settings…</button>` : ""}
+      ${g.installed && id === "usf4" ? `<button class="btn" data-ecfg-open="${esc(id)}">Ember settings…</button>
+      <button class="btn" data-dxvk-open="${esc(id)}">Vulkan (DXVK)…</button>` : ""}
       ${g.installed ? `<button class="btn ghost" data-uninstall="${esc(id)}">${g.installed.adopted ? "Stop managing" : "Uninstall mod"}</button>` : ""}
     </div>
     <div class="buttons"><button class="btn" data-close>Back</button></div>`);
@@ -613,6 +614,92 @@ async function ecfgSet(key, value, dir) {
   } catch (e) { toast(errText(e)); }
   ecfgBusy = false;
   if (ecfgNext) { const n = ecfgNext; ecfgNext = null; ecfgSet(...n); }
+}
+
+// SF4 Ember's Vulkan (DXVK) settings (dxvk.rs). Ember reads them when the game starts.
+// waiting: what was changed here while the game ran. draft: the extra lines as typed, not saved yet.
+let dxvk = { id: null, view: null, waiting: new Set(), draft: null };
+let dxvkBusy = false;
+const dxvkSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const DXVK_NEXT = `<span class="chip wait">Applies at next start</span>`;
+function dxvkRow(r) {
+  const v = dxvk.view;
+  const off = r.key !== "enabled" && !v.enabled;
+  const why = [...new Set(r.choices.map((c) => c.refused).filter(Boolean))];
+  if (r.unused && !off) why.push(r.unused);
+  const buttons = r.choices.map((c, i) => {
+    const on = dxvkSame(c.value, r.value);
+    return `<button class="opt${on ? " on" : ""}" aria-pressed="${on}" data-dxvk="${esc(r.key)}" data-dxvkval="${i}"${off || c.refused || r.unused ? " disabled" : ""}${c.refused ? ` title="${esc(c.refused)}"` : ""}>${esc(c.label)}</button>`;
+  }).join("");
+  return `<div class="dxvk-row${off ? " off" : ""}"><div class="dxvk-head"><span class="k">${esc(r.label)}</span>${dxvk.waiting.has(r.key) ? DXVK_NEXT : ""}</div>
+    <div class="opts" role="group" aria-label="${esc(r.label)}">${buttons}</div>
+    <div class="help">${esc(r.help)}</div>${why.map((w) => `<div class="help why">${esc(w)}</div>`).join("")}</div>`;
+}
+function dxvkRender(focus) {
+  const g = ov.games.find((g) => g.id === dxvk.id), v = dxvk.view, x = v.extra;
+  const scroll = $("#dialog").scrollTop;
+  const groups = [];
+  for (const r of v.rows) {
+    if (!groups.length || groups[groups.length - 1].name !== r.group) groups.push({ name: r.group, rows: [] });
+    groups[groups.length - 1].rows.push(r);
+  }
+  const notes = [];
+  if (v.enabled && v.last) notes.push(v.last.inUse
+    ? `<div class="note">Last start (${esc(v.last.at)}): drawn with ${esc(v.last.text)}.</div>`
+    : `<div class="note warn">Last start (${esc(v.last.at)}): ${esc(v.last.text)}</div>`);
+  if (!v.known) notes.push(`<div class="note warn">Ember has not saved any Vulkan settings on this PC yet. An SF4 Ember version without Vulkan ignores what you set here.</div>`);
+  if (v.running) notes.push(`<div class="note warn">The game is running. Changes are saved and apply at the next start. Do not change settings in the game's own menu before you close it: Ember then saves its own copy over these.</div>`);
+  openDialog(`<span class="eyebrow">${esc(g.name)}</span><h1>Vulkan (DXVK)</h1><div class="rule"></div>
+    <p class="muted">The same settings as in Ember's menu under Settings, System. Changes apply the next time the game starts.</p>
+    ${notes.join("")}
+    ${groups.map((gr) => `${gr.name ? `<div class="dxvk-group">${esc(gr.name)}</div>` : ""}<div class="rows">${gr.rows.map(dxvkRow).join("")}</div>
+      ${gr.name || v.enabled ? "" : `<p class="muted">Turn on DXVK to change the settings below.</p>`}`).join("")}
+    <div class="dxvk-group">Advanced extra lines</div>
+    <div class="dxvk-extra"><label class="help" for="dxvk-extra">Your own dxvk.conf lines, one option per line. They win over everything above, also over what Ember does not keep. Leave empty unless a guide tells you an option you need.</label>
+      ${x.error ? `<div class="note warn">${esc(x.error)}</div>` : `<textarea id="dxvk-extra" rows="5" spellcheck="false">${esc(dxvk.draft ?? x.text)}</textarea>
+      <div class="dxvk-head"><button class="btn small" data-dxvk-extra>Save lines</button>${dxvk.waiting.has("extra") ? DXVK_NEXT : ""}</div>`}
+      <div class="help">${esc(x.path)}</div></div>
+    <div class="buttons"><button class="btn" data-dxvk-done data-primary>Done</button></div>`, dxvkClose);
+  $("#dialog").scrollTop = scroll;
+  const area = $("#dxvk-extra");
+  if (area) area.addEventListener("input", () => { dxvk.draft = area.value; });
+  const f = focus && $(`#dialog ${focus}`);
+  if (f) f.focus({ preventScroll: true });
+  else if (!focus) { $("#dialog").scrollTop = 0; $("#dialog [data-dxvk]").focus({ preventScroll: true }); }
+}
+// Lines typed and not saved are not dropped without asking.
+function dxvkClose() {
+  if (dxvk.draft === null || dxvk.draft === dxvk.view.extra.text) return closeDialog();
+  openDialog(`<h1>Save your extra lines?</h1><div class="rule"></div><p class="muted">You changed the extra DXVK lines and did not save them.</p>
+    <div class="buttons"><button class="btn ghost" data-dxvk-drop>Do not save</button><button class="btn primary" data-primary data-dxvk-extra="close">Save lines</button></div>`, () => dxvkRender());
+}
+async function dxvkOpen(id) {
+  let view;
+  try { view = await invoke("dxvk_settings", { id }); } catch (e) { return toast(errText(e)); }
+  dxvk = { id, view, waiting: view.running && dxvk.id === id ? dxvk.waiting : new Set(), draft: null };
+  dxvkRender();
+}
+// One save at a time; what it returns is what the file holds now.
+async function dxvkSave(what, focus, cmd, args) {
+  if (dxvkBusy) return false;
+  dxvkBusy = true;
+  const id = dxvk.id;
+  try {
+    const view = await invoke(cmd, { id, ...args });
+    if (what === "extra") dxvk.draft = null;
+    dxvk.view = view;
+    if (view.running) dxvk.waiting.add(what); else dxvk.waiting.clear();
+    if ($("#dialog [data-dxvk]")) dxvkRender(focus);  // not when it was closed meanwhile
+    return true;
+  } catch (e) { toast(errText(e)); return false; } finally { dxvkBusy = false; }
+}
+function dxvkSet(key, i) {
+  const c = dxvk.view.rows.find((r) => r.key === key).choices[i];
+  return dxvkSave(key, `[data-dxvk="${key}"][data-dxvkval="${i}"]`, "dxvk_setting_set", { key, value: c.value });
+}
+async function dxvkSaveExtra(close) {
+  const ok = await dxvkSave("extra", "[data-dxvk-extra]", "dxvk_extra_set", { text: dxvk.draft ?? dxvk.view.extra.text, was: dxvk.view.extra.text });
+  if (ok) { toast(dxvk.view.running ? "Lines saved. They apply at the next start." : "Lines saved."); if (close) closeDialog(); }
 }
 
 // Back to the release before the installed one, same channel: for an update that broke something.
@@ -1465,6 +1552,11 @@ document.addEventListener("click", async (ev) => {
   if (d.ecfgOpen) return ecfgOpen(d.ecfgOpen);
   if (d.ecfg) return ecfgSet(d.ecfg, JSON.parse(d.ecfgval), d.ecfgdir);
   if (d.ecfgName) return ecfgSet(d.ecfgName, t.previousElementSibling.value, "t");
+  if (d.dxvkOpen) return dxvkOpen(d.dxvkOpen);
+  if (d.dxvk) return dxvkSet(d.dxvk, Number(d.dxvkval));
+  if (d.dxvkExtra !== undefined) return dxvkSaveExtra(d.dxvkExtra === "close");
+  if (d.dxvkDone !== undefined) return dxvkClose();
+  if (d.dxvkDrop !== undefined) return closeDialog();
   if (d.back) return goBack(d.back);
   if (d.backYes) { closeDialog(); return install(d.backYes, false, d.backtag); }
   if (d.crash) return crashAnswer(d.crashid, Number(d.crashat), d.crash === "send");
