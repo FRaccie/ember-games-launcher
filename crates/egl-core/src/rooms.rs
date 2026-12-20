@@ -137,7 +137,7 @@ fn bridge_ok(b: &str) -> bool {
     })
 }
 
-fn room_id_ok(r: &str) -> bool {
+pub(crate) fn room_id_ok(r: &str) -> bool {
     r.len() == 32 && r.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
@@ -169,7 +169,7 @@ fn invisible(c: char) -> bool {
 }
 
 /// A player's words: control and invisible characters out, spaces squeezed, at most `max` characters.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     let visible: String = s.chars().filter(|c| !invisible(*c)).collect();
     let squeezed = visible.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
     let plain = squeezed.collect::<Vec<_>>().join(" ");

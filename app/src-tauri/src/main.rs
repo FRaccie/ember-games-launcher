@@ -6,8 +6,8 @@
 use egl_core::catalog::Catalog;
 use egl_core::install::{self, Installed, State};
 use egl_core::{
-    decklayout, disc, edition, existing, feed, launch, logs, package, pccheck, releases, rooms, shortcuts, status,
-    steam, steamedit,
+    decklayout, disc, edition, existing, feed, friends, launch, logs, package, pccheck, releases, rooms, shortcuts,
+    status, steam, steamedit,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -31,6 +31,9 @@ struct App {
     building: Mutex<HashMap<String, Arc<disc::Running>>>,
     /// The last public room list of each game, so Join opens only a room it showed.
     rooms_seen: Mutex<HashMap<String, rooms::RoomList>>,
+    /// The last friends list, shown until a newer one comes, and what keeps the asks apart.
+    friends_seen: Mutex<Option<friends::FriendList>>,
+    friends_gate: friends::Gate,
 }
 
 impl App {
@@ -226,7 +229,7 @@ async fn install_mod(
     {
         let mut busy = app.busy.lock().unwrap();
         if busy.contains(&id) {
-            return Err("already installing".into());
+            return Err("the launcher is already busy with this mod; try again in a moment".into());
         }
         busy.push(id.clone());
     }
@@ -512,6 +515,9 @@ async fn check_mod(app: tauri::State<'_, App>, id: String) -> Res<CheckResult> {
 /// copied to <data>/saves/<id>/<time> first. Returns that folder when there was one.
 #[tauri::command]
 fn uninstall_mod(app: tauri::State<App>, id: String) -> Res<Option<PathBuf>> {
+    if app.busy.lock().unwrap().contains(&id) {
+        return Err("the launcher is busy with this mod; try again in a moment".into());
+    }
     let rec = app.state.lock().unwrap().mods.get(&id).cloned().ok_or("not installed")?;
     let game = app.game(&id)?;
     let mut kept = None;
@@ -1261,6 +1267,70 @@ fn join_room(app: tauri::State<App>, game: String, bridge: String, room: String)
     tauri_plugin_opener::open_url(&link, None::<&str>).map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------------------ friends (SF4 Ember)
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FriendsView {
+    /// The newest list there is, also when this look gave none.
+    list: Option<friends::FriendList>,
+    /// Why this look gave no new list.
+    problem: Option<friends::Problem>,
+    /// Windows knows SF4 Ember's room links, so Join opens it.
+    handler: bool,
+}
+
+/// The player's friends. Opening the tab (`refresh` false) only asks when there is no list yet; an
+/// ask tells the service the player is offline and moves their "last online" (see friends/mod.rs).
+#[tauri::command]
+async fn friends_list(app: tauri::State<'_, App>, refresh: bool) -> Res<FriendsView> {
+    let g = app.game(friends::GAME)?;
+    let kept = app.friends_seen.lock().unwrap().is_some();
+    let problem = if refresh || !kept { friends_ask(&app, &g).await.err().map(|r| r.problem()) } else { None };
+    Ok(FriendsView {
+        list: app.friends_seen.lock().unwrap().clone(),
+        problem,
+        handler: g.rooms.as_ref().is_some_and(|r| rooms::scheme_registered(&r.link_scheme)),
+    })
+}
+
+async fn friends_ask(app: &App, g: &egl_core::catalog::Game) -> Result<(), friends::Refusal> {
+    if !cfg!(windows) {
+        return Err(friends::Refusal::Linux);
+    }
+    let turn = app.friends_gate.begin()?;
+    // The helper is a file of the mod: no install or uninstall while it runs, and the other way round.
+    {
+        let mut busy = app.busy.lock().unwrap();
+        if busy.contains(&g.id) {
+            return Err(friends::Refusal::Installing);
+        }
+        busy.push(g.id.clone());
+    }
+    let _guard = BusyGuard(app, g.id.clone());
+    let place = friends::Place {
+        dir: installed_dir(app, g),
+        settings: egl_core::embercfg::file_for(None),
+        exes: game_exes(app).into_iter().map(|(exe, _)| exe).collect(),
+    };
+    let (list, feed) = friends::ask(&app.http, g, place, turn).await?;
+    // Join opens only a room of the last list fetched, also from here.
+    app.rooms_seen.lock().unwrap().insert(g.id.clone(), feed);
+    *app.friends_seen.lock().unwrap() = Some(list);
+    Ok(())
+}
+
+/// The folder of the mod on this PC: the copy the launcher manages, else the best one it finds.
+fn installed_dir(app: &App, g: &egl_core::catalog::Game) -> Option<PathBuf> {
+    let state = app.state.lock().unwrap().clone();
+    let managed = state.mods.get(&g.id).map(|m| m.dir.clone());
+    managed.filter(|d| d.join(&g.module.launcher).is_file()).or_else(|| {
+        let roots = steam::steam_roots();
+        let found = status::locate(g, &state, &roots);
+        existing::find(g, found.as_ref(), roots.first().map(PathBuf::as_path), None).into_iter().next().map(|f| f.dir)
+    })
+}
+
 /// The newest catalog: the launcher repo's when it answers and parses, else
 /// the last one fetched, else the copy built in. EMBER_GAMES_CATALOG names a
 /// catalog file to use instead, to try a catalog change before publishing it. Whichever it is,
@@ -1346,20 +1416,20 @@ async fn launcher_update_check(app: tauri::AppHandle) -> Res<Option<LauncherUpda
     }))
 }
 
+/// The exe names (lower case) of the catalog's games and mod launchers, with the game's name.
+fn game_exes(app: &App) -> Vec<(String, String)> {
+    let catalog = app.catalog.lock().unwrap();
+    let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let exes = |g: &egl_core::catalog::Game| -> Vec<String> {
+        g.steam.iter().map(|a| file(&a.exe)).chain([file(&g.module.launcher)]).filter(|e| !e.is_empty()).collect()
+    };
+    catalog.games.iter().flat_map(|g| exes(g).into_iter().map(|e| (e, g.name.clone()))).collect()
+}
+
 /// The games (and mod launchers) of the catalog that are running now.
 fn games_running(app: &App) -> Vec<String> {
-    let catalog = app.catalog.lock().unwrap().clone();
-    let mut names = Vec::new();
-    let mut label = std::collections::HashMap::new();
-    for g in &catalog.games {
-        let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
-        for exe in g.steam.iter().map(|a| file(&a.exe)).chain([file(&g.module.launcher)]) {
-            if !exe.is_empty() {
-                label.insert(exe.clone(), g.name.clone());
-                names.push(exe);
-            }
-        }
-    }
+    let label: HashMap<String, String> = game_exes(app).into_iter().collect();
+    let names: Vec<String> = label.keys().cloned().collect();
     let mut out: Vec<String> = steam::running(&names).iter().filter_map(|n| label.get(n).cloned()).collect();
     out.dedup();
     out
@@ -1494,6 +1564,8 @@ fn main() {
             busy: Mutex::new(Vec::new()),
             building: Mutex::new(HashMap::new()),
             rooms_seen: Mutex::new(HashMap::new()),
+            friends_seen: Mutex::new(None),
+            friends_gate: friends::Gate::default(),
         })
         .setup(move |app| {
             #[cfg(windows)]
@@ -1564,7 +1636,8 @@ fn main() {
             ember_settings,
             ember_setting_set,
             public_rooms,
-            join_room
+            join_room,
+            friends_list
         ])
         .build(tauri::generate_context!())
         .expect("error while starting the Ember Games Launcher")

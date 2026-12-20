@@ -7,6 +7,7 @@ pub mod edition;
 pub mod embercfg;
 pub mod existing;
 pub mod feed;
+pub mod friends;
 pub mod install;
 pub mod launch;
 pub mod logs;

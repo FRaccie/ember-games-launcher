@@ -188,7 +188,7 @@ pre.notes-box { font-family: ui-monospace, Consolas, monospace; font-size: 12px;
 .room-card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 360px; align-items: center; gap: 10px 24px; min-width: 0; }
 /* A full or locked room: its words fade, its buttons and their focus ring stay clear. */
 .room-card.dimmed > .room-head, .room-card.dimmed > .room-chips, .room-card.dimmed .room-age { opacity: .62; }
-#rooms-refresh { min-width: 7.5em; justify-content: center; }
+#rooms-refresh, #friends-refresh { min-width: 7.5em; justify-content: center; }
 .room-card.message { display: flex; flex-direction: column; align-items: flex-start; }
 .room-head { display: flex; gap: 12px; align-items: center; min-width: 0; }
 .room-titles { flex: 1; min-width: 0; }
@@ -209,3 +209,13 @@ pre.notes-box { font-family: ui-monospace, Consolas, monospace; font-size: 12px;
   .room-card { grid-template-columns: minmax(0, 1fr) 320px; }
   .room-head { grid-column: 1 / -1; }
 }
+
+/* Friends: the same rows, one per friend */
+#view-friends .page { max-width: none; }
+#friends-note:empty { display: none; }
+#friends-note { display: flex; flex-direction: column; gap: 8px; }
+#friends-list .eyebrow { margin: 12px 0 0; }
+.friend-card { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 170px; min-height: 64px; }
+.friend-doing { margin: 0; overflow-wrap: anywhere; }
+.friend-foot { display: flex; justify-content: flex-end; text-align: right; }
+.friend-foot .btn.primary { min-width: 84px; height: 40px; font-size: 15px; padding: 0 16px; }

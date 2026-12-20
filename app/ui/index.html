@@ -16,6 +16,7 @@
     <nav role="tablist" aria-label="Sections">
       <button role="tab" data-tab="library" aria-selected="true">Library</button>
       <button role="tab" data-tab="rooms" aria-selected="false">Rooms</button>
+      <button role="tab" data-tab="friends" aria-selected="false">Friends</button>
       <button role="tab" data-tab="logs" aria-selected="false">Logs</button>
       <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
     </nav>
@@ -51,6 +52,21 @@
         <div id="rooms-note"></div>
         <div class="muted" id="rooms-summary" aria-live="polite"></div>
         <div class="room-grid" id="rooms-list"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-friends">
+      <div class="page">
+        <div><h2>Friends</h2><div class="rule"></div>
+          <p class="muted">Your friends in SF4 Ember. The launcher looks them up only when you open this tab without a list or press Refresh, and each look sets the "last online" your friends see to now.</p></div>
+        <div class="actions rooms-tools">
+          <span class="muted" id="friends-summary" aria-live="polite"></span>
+          <span class="grow"></span>
+          <span class="muted" id="friends-age"></span>
+          <button class="btn small" id="friends-refresh">Refresh</button>
+        </div>
+        <div id="friends-note"></div>
+        <div class="room-grid" id="friends-list"></div>
       </div>
     </section>
 

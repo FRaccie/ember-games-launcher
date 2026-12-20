@@ -1249,6 +1249,152 @@ setInterval(() => {
 }, 1000);
 window.addEventListener("focus", () => { if (roomsOn() && Date.now() - rooms.triedAt >= ROOMS_EVERY) roomsLoad(); });
 
+// ---- friends (SF4 Ember) ----
+// Asked through Ember's own helper (friends/mod.rs). Every look moves the player's "last online" for their
+// friends, so nothing here asks by itself: only opening the tab with no list yet, and Refresh. Names are
+// players' own words: they only go in as text.
+
+const FRIENDS_OPEN = 600;  // ms the tab must stay open before it asks: LB/RB passing over it is not opening it
+const friends = { list: null, problem: null, handler: false, loading: false, drawn: null, timer: 0 };
+const friendsOn = () => $("#view-friends").classList.contains("on");
+const friendsAge = () => (friends.list ? Math.max(0, Math.floor(Date.now() / 1000) - friends.list.gotAt) : 0);
+
+const regionNames = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch (_) { return null; } })();
+function countryName(code) {
+  try { return (regionNames && regionNames.of(code)) || code; } catch (_) { return code; }
+}
+
+function ago(seconds) {
+  const h = Math.floor(seconds / 3600), d = Math.floor(h / 24);
+  return d >= 2 ? d + " days ago" : d === 1 ? "1 day ago" : h >= 1 ? h + " h ago" : Math.max(1, Math.floor(seconds / 60)) + " min ago";
+}
+const lastOnline = (f) => (f.seenAgo == null ? "Offline" : "Last online " + ago(f.seenAgo + friendsAge()));
+
+function friendCard(f) {
+  const card = el("article", "room-card friend-card");
+  card.setAttribute("aria-label", f.name);
+  card.dataset.friend = f.name;
+  const who = el("div", "room-titles");
+  who.append(el("h3", "room-name", f.name));
+  if (f.country) who.append(el("p", "room-meta", countryName(f.country)));
+  const doing = el("p", "friend-doing" + (f.group === "offline" ? " muted" : ""), f.group === "offline" ? lastOnline(f) : f.doing);
+  if (f.group === "offline" && f.seenAgo != null) doing.dataset.seenAgo = String(f.seenAgo);
+  const foot = el("div", "friend-foot");
+  if (f.join && friends.handler) foot.append(elButton("btn primary", "Join", { friendJoin: f.join }));
+  else {
+    foot.append(el("span", "muted", f.join ? "Open Ember to join" : f.hint));
+    card.tabIndex = 0;  // nothing to press, but the pad and arrow keys must reach it to scroll a long list
+  }
+  card.append(who, doing, foot);
+  return card;
+}
+
+function friendsNote(text, detail) {
+  const n = el("div", "note warn stacked");
+  const b = el("b", "", text);
+  n.append(b);
+  if (detail) n.append(el("div", "muted", detail));
+  return n;
+}
+
+function drawFriends() {
+  const { list, problem, loading } = friends;
+  const key = JSON.stringify([list, problem, friends.handler, !list && loading]);
+  if (key === friends.drawn) return friendsAges();
+  friends.drawn = key;
+  const notes = [];
+  if (list && problem) notes.push(friendsNote(problem.title, problem.detail + " Below is the last list."));
+  if (list && list.requests) notes.push(friendsNote(`${list.requests} friend request${list.requests === 1 ? "" : "s"}: open Ember to answer.`));
+  if (list && !friends.handler && list.friends.some((f) => f.join)) {
+    notes.push(friendsNote("Join is not set up on this PC yet.", "Start SF4 Ember once with Play in the Library, then press Refresh here."));
+  }
+  $("#friends-note").replaceChildren(...notes);
+  const box = $("#friends-list");
+  if (!list) {
+    $("#friends-summary").textContent = "";
+    const m = problem && !loading ? roomsMessage(problem.title, problem.detail) : roomsMessage("Looking for your friends…");
+    if (problem && !loading && problem.code === "not_installed") m.append(elButton("btn small", "Go to Library", { roomsLibrary: "usf4" }));
+    box.replaceChildren(m);
+    return friendsAges();
+  }
+  const n = list.friends.length;
+  $("#friends-summary").textContent = (n ? `${n} friend${n === 1 ? "" : "s"}` : "No friends yet") +
+    (list.dropped ? `. ${list.dropped} more could not be shown.` : "");
+  if (!n && !list.dropped) box.replaceChildren(roomsMessage("No friends yet.", "Add players in SF4 Ember under Friends; they then show here."));
+  else {
+    box.replaceChildren(...[["room", "In a room"], ["online", "Online"], ["offline", "Offline"]].flatMap(([group, title]) => {
+      const some = list.friends.filter((f) => f.group === group);
+      return [el("h3", "eyebrow", `${title} (${some.length})`), ...some.map(friendCard)];
+    }));
+  }
+  friendsAges();
+}
+
+// A redraw keeps the focus on the same friend; when that row is gone, on Refresh.
+function renderFriends() {
+  const a = document.activeElement;
+  const row = a && a.closest && a.closest("#friends-list .friend-card");
+  const inside = a && $("#friends-list").contains(a);
+  drawFriends();
+  if (!inside || a.isConnected) return;
+  const again = row && document.querySelector(`#friends-list [data-friend="${CSS.escape(row.dataset.friend)}"]`);
+  ((again && (again.querySelector("button") || again)) || $("#friends-refresh")).focus();
+}
+
+function friendsAges() {
+  const s = friendsAge();
+  $("#friends-age").textContent = friends.list ? "Updated " + (s < 60 ? s + " s" : roomAge(s)) + " ago" : "";
+  for (const n of document.querySelectorAll("#friends-list [data-seen-ago]")) {
+    const t = lastOnline({ seenAgo: Number(n.dataset.seenAgo) });
+    if (n.textContent !== t) n.textContent = t;
+  }
+}
+
+async function friendsLoad(refresh) {
+  if (friends.loading) return;
+  friends.loading = true;
+  const b = $("#friends-refresh");
+  b.textContent = "Refreshing…";
+  b.setAttribute("aria-busy", "true");
+  renderFriends();
+  let v;
+  try { v = await invoke("friends_list", { refresh }); }
+  catch (e) { v = { list: friends.list, problem: { code: "failed", title: "Your friends could not be looked up.", detail: errText(e) }, handler: friends.handler }; }
+  friends.loading = false;
+  b.textContent = "Refresh";
+  b.setAttribute("aria-busy", "false");
+  const early = v.problem && (v.problem.code === "wait" || v.problem.code === "asking");
+  if (early && refresh) toast(v.problem.detail);
+  // Too early to ask again: what is on screen still stands.
+  if (!early || (!friends.list && !friends.problem)) friends.problem = v.problem;
+  friends.list = v.list;
+  friends.handler = v.handler;
+  renderFriends();
+}
+
+function friendsShow() {
+  clearTimeout(friends.timer);
+  renderFriends();
+  if (!friends.list) friends.timer = setTimeout(() => { if (friendsOn() && !friends.list) friendsLoad(false); }, FRIENDS_OPEN);
+}
+
+// The friends list does not refresh by itself, so the room is looked up in the public list (which anyone may
+// read) before it is opened: it may have filled up, locked or closed since.
+async function friendsJoin(room) {
+  try {
+    const v = await invoke("public_rooms", { game: "usf4" });
+    if (!v.list) return toast("The room could not be checked (" + v.error + "). Try again in a moment.");
+    const r = v.list.rooms.find((x) => x.id === room);
+    if (!r) return toast("That room has closed or is no longer public. Press Refresh to see where your friend is.");
+    if (r.locked) return toast(`"${r.name}" is locked now.`);
+    if (r.full) return toast(`"${r.name}" is full now.`);
+    await invoke("join_room", { game: "usf4", bridge: v.list.bridge, room });
+    toast(`Opening SF4 Ember for "${r.name}". If nothing happens, start SF4 Ember once.`);
+  } catch (e) { toast(errText(e)); }
+}
+
+setInterval(() => { if (friendsOn()) friendsAges(); }, 1000);
+
 // ---- tabs and input ----
 
 function showTab(name) {
@@ -1257,6 +1403,7 @@ function showTab(name) {
   applyTheme();
   if (name === "logs") renderLogs();
   if (name === "rooms") roomsShow();
+  if (name === "friends") friendsShow();
   const first = document.querySelector(".view.on button:not(:disabled)");
   if (first) first.focus();
 }
@@ -1277,6 +1424,8 @@ document.addEventListener("click", async (ev) => {
   if (d.roomCopy) return roomsCopy(d.roomCopy);
   if (d.roomsLibrary) { sel = d.roomsLibrary; showTab("library"); renderList(); renderDetail(); return focusSelected(); }
   if (t.id === "rooms-refresh") return roomsLoad();
+  if (d.friendJoin) return friendsJoin(d.friendJoin);
+  if (t.id === "friends-refresh") return friendsLoad(true);
   if (t.id === "rooms-open-only") { rooms.openOnly = !rooms.openOnly; return renderRooms(); }
   if (d.launcherUpdate === "install") return installLauncherUpdate();
   if (d.launcherUpdate === "notes") return invoke("open_release_page", { url: launcherUpdate.page }).catch((e) => toast(errText(e)));
@@ -1468,7 +1617,7 @@ async function xllnRestore(id) {
 // control in that direction, inside the open dialog when there is one.
 function focusables() {
   const root = $("#scrim").classList.contains("on") ? $("#dialog") : document;
-  return [...root.querySelectorAll("button:not(:disabled)")].filter((b) => b.offsetParent !== null);
+  return [...root.querySelectorAll("button:not(:disabled), .friend-card[tabindex]")].filter((b) => b.offsetParent !== null);
 }
 function move(dir) {
   const items = focusables();
