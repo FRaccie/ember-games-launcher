@@ -77,6 +77,32 @@ pub struct Game {
     pub disc: Option<Disc>,
     #[serde(rename = "mod")]
     pub module: Mod,
+    /// Where Ember's bridge lists the game's public rooms (the Rooms tab), when it does. An entry
+    /// this launcher cannot read or does not accept is left out (logged), never the whole catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "rooms_or_none")]
+    pub rooms: Option<Rooms>,
+}
+
+/// The public room list of a game and the link that joins one of its rooms (rooms.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rooms {
+    /// The list, on the website (`rooms::SITE`).
+    pub feed: String,
+    /// The game's Ember opens `<scheme>://room/open?bridge=..&room=..`.
+    pub link_scheme: String,
+}
+
+/// A rooms entry of another shape (a later catalog's, or a broken one) reads as none.
+fn rooms_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Rooms>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| match serde_json::from_value(v) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            eprintln!("catalog: a rooms entry could not be read ({e}); left out");
+            None
+        }
+    }))
 }
 
 /// A game built on the player's PC from their own disc: a static recompilation (TvC Stars) whose
@@ -345,7 +371,18 @@ fn check_disc(d: &Disc) -> Result<(), String> {
 
 impl Catalog {
     pub fn parse(text: &str) -> Result<Catalog, CatalogError> {
-        let c: Catalog = serde_json::from_str(text)?;
+        let mut c: Catalog = serde_json::from_str(text)?;
+        // A room list off the website or a link scheme that is not Ember's only loses that game's
+        // Rooms tab; the rest of the catalog still counts.
+        for g in &mut c.games {
+            if g.rooms
+                .as_ref()
+                .is_some_and(|r| !crate::rooms::feed_ok(&r.feed) || !crate::rooms::scheme_ok(&r.link_scheme))
+            {
+                eprintln!("catalog: {}: room list or link scheme not accepted; left out", g.id);
+                g.rooms = None;
+            }
+        }
         if c.schema > SCHEMA {
             return Err(CatalogError::Schema(c.schema));
         }
@@ -632,6 +669,45 @@ mod tests {
         let mut c = base.clone();
         assert!(c.override_repos("").is_empty());
         assert_eq!(c, base);
+    }
+
+    #[test]
+    fn room_lists_are_on_the_website_with_ember_links() {
+        let c = Catalog::bundled();
+        let rooms = |id: &str| c.game(id).unwrap().rooms.clone().map(|r| (r.feed, r.link_scheme));
+        let site = |p: &str| format!("{}{p}", crate::rooms::SITE);
+        assert_eq!(rooms("usf4"), Some((site("rooms.json"), "ember".into())));
+        assert_eq!(rooms("sfxt"), Some((site("rooms-sfxt.json"), "ember-sfxt".into())));
+        assert_eq!(rooms("sfv"), Some((site("rooms-sfv.json"), "ember-sfv".into())));
+        assert_eq!(rooms("umvc3"), None);
+        assert_eq!(rooms("tvc"), None);
+        // The scheme the launcher already knows USF4's setup by is the one its rooms open with.
+        assert_eq!(c.game("usf4").unwrap().module.existing.link_scheme.as_deref(), Some("ember"));
+
+        // A bad or partial rooms entry drops only that game's rooms; the catalog still reads.
+        let kept = |rooms: serde_json::Value| {
+            let mut v = serde_json::to_value(&c).unwrap();
+            v["games"][0]["rooms"] = rooms;
+            let read = Catalog::parse(&v.to_string()).expect("the catalog still reads");
+            assert_eq!(read.games.len(), c.games.len());
+            assert_eq!(read.games[1].rooms, c.games[1].rooms);
+            read.games[0].rooms.clone()
+        };
+        let entry = |feed: &str, scheme: &str| serde_json::json!({ "feed": feed, "linkScheme": scheme });
+        assert!(kept(entry("https://embernetplay.link/rooms.json", "ember")).is_some());
+        assert_eq!(kept(entry("https://example.com/rooms.json", "ember")), None);
+        assert_eq!(kept(entry("https://embernetplay.link/rooms.json", "https")), None);
+        assert_eq!(kept(entry("https://embernetplay.link/rooms.json", "ember\"\" & calc")), None);
+        assert_eq!(kept(serde_json::json!({ "feed": "https://embernetplay.link/rooms.json" })), None);
+        assert_eq!(kept(serde_json::json!("rooms.json")), None);
+        assert_eq!(kept(serde_json::json!(5)), None);
+        assert_eq!(kept(serde_json::Value::Null), None);
+        // A catalog without room lists (the ones before them) still reads.
+        let mut old = c.clone();
+        old.games.iter_mut().for_each(|g| g.rooms = None);
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("\"rooms\""));
+        assert_eq!(Catalog::parse(&text).unwrap(), old);
     }
 
     #[test]

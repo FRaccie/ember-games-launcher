@@ -102,7 +102,7 @@ fn spec(key: &str) -> Result<Spec, String> {
 }
 
 /// The file as Ember needs it: schema 1 and its four sections, or nothing is touched.
-fn parse(text: &str) -> Result<Map<String, Value>, String> {
+pub(crate) fn parse(text: &str) -> Result<Map<String, Value>, String> {
     let v: Value = serde_json::from_str(text)
         .map_err(|_| "Ember's settings file cannot be read; start the game once to make a new one.".to_string())?;
     let Value::Object(doc) = v else { return Err("Ember's settings file is not what Ember writes.".into()) };

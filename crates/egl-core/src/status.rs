@@ -45,6 +45,8 @@ pub struct GameStatus {
     /// The mod starts the game folder chosen in the mod itself, not the one found here (SFxT,
     /// unless the player picked the folder in the launcher).
     pub mod_chooses_game: bool,
+    /// Ember's bridge lists the game's public rooms (the Rooms tab).
+    pub rooms: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,6 +185,7 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
                 changed_outside,
                 mod_chooses_game: g.module.game_arg.is_some()
                     && found.as_ref().is_some_and(|f| crate::launch::game_arg(g, f).is_none()),
+                rooms: g.rooms.is_some(),
                 game: found,
             }
         })
