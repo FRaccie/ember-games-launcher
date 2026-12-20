@@ -67,6 +67,9 @@ pub fn render(f: &Facts, found: &[Finding], took: std::time::Duration) -> String
     if os.steam_deck {
         kv(&mut s, "Steam Deck", "yes");
     }
+    if !f.steam_installs.is_empty() {
+        kv(&mut s, "Steam installs", f.steam_installs.join(", "));
+    }
     if let Some(h) = os.uptime_hours {
         kv(&mut s, "Time since restart", format!("{} days {} hours", h / 24, h % 24));
     }

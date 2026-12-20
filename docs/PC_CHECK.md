@@ -16,7 +16,7 @@ part is read once per bundle; the game part per game.
 
 | Area | Facts | Source |
 |---|---|---|
-| System | Windows edition, version and build, Insider, Wine version (Proton), time since restart; Linux distribution, kernel, Steam Deck | registry `CurrentVersion`, ntdll `wine_get_version`, `/etc/os-release` |
+| System | Windows edition, version and build, Insider, Wine version (Proton), time since restart; Linux distribution, kernel, Steam Deck, Steam installs with a games folder (Snap, Flatpak, or the folder under `~`) | registry `CurrentVersion`, ntdll `wine_get_version`, `/etc/os-release`, Steam folders |
 | Processor, memory | name, family/model, threads; RAM, free RAM, RAM + page file, page file setting | registry, `GlobalMemoryStatusEx`, `PagingFiles` |
 | Power | power plan, battery or mains, battery saver | `PowerGetActiveScheme`, `GetSystemPowerStatus` |
 | Graphics | each card Windows lists now: name, vendor, driver version and date, video memory, monitor attached | `EnumDisplayDevices` + display class registry |
@@ -58,7 +58,8 @@ Frame rate not FIXED (desync), Stage Detail LOW (black stages), Full Screen with
 on, the game's fullscreen refresh rate below the monitor's, an ultrawide monitor on an Ember build without
 fullscreen fit, Faster display off, page file off (save crashes), 13th/14th gen Intel desktop processors (driver
 crashes), mod files quarantined, a d3d9.dll or ReShade in the game folder, run as administrator, Wi-Fi, a Public
-network profile, a third-party antivirus. A refresh rate that is not a multiple of 60 and a VPN are notes, never
+network profile, a third-party antivirus, two Steam installs on Linux (for example the Ubuntu package and the Snap:
+the launcher closes, starts and sets up only the first one). A refresh rate that is not a multiple of 60 and a VPN are notes, never
 problems.
 
 ## Fix buttons

@@ -69,6 +69,13 @@ fn system(f: &Facts, o: &mut Out) {
             o.check("Power", format!("Power plan: {plan}."), "Choose Balanced or High performance while playing.");
         }
     }
+    if let [first, _, ..] = f.steam_installs.as_slice() {
+        o.check(
+            "Steam",
+            format!("This PC has {} Steam installs: {}.", f.steam_installs.len(), f.steam_installs.join(", ")),
+            format!("The launcher closes, starts and sets up the first one ({first}). Install and play the games in that Steam, or remove the one you do not use."),
+        );
+    }
     if f.os.insider {
         o.check(
             "Windows",
@@ -624,6 +631,17 @@ mod tests {
         assert!(!p.contains("144"));
         // Problems come first.
         assert_eq!(v[0].level, Level::Problem);
+    }
+
+    #[test]
+    fn two_steam_installs_are_a_check() {
+        let mut f = Facts { steam_installs: vec!["~/.steam/debian-installation".into()], ..Default::default() };
+        assert!(findings(&f).iter().all(|x| x.area != "Steam"));
+        f.steam_installs.push("Snap".into());
+        let v = findings(&f);
+        let s = v.iter().find(|x| x.area == "Steam").expect("a Steam finding");
+        assert_eq!(s.level, Level::Check);
+        assert!(s.text.contains("2 Steam installs") && s.fix.contains("(~/.steam/debian-installation)"), "{s:?}");
     }
 
     #[test]

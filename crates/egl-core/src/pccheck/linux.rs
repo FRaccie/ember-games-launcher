@@ -113,6 +113,8 @@ pub fn collect() -> Facts {
         });
     }
     f.monitors = monitors();
+    let home = dirs::home_dir();
+    f.steam_installs = crate::steam::steam_roots().iter().map(|r| steam_label(r, home.as_deref())).collect();
     // Network: the interface of the default route.
     let route = read("/proc/net/route").unwrap_or_default();
     if let Some(iface) = route
@@ -141,6 +143,19 @@ pub fn collect() -> Facts {
             read(sys.join("speed")).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u64);
     }
     f
+}
+
+/// A Steam install as the report shows it: Snap, Flatpak, or its folder with the home folder as ~.
+fn steam_label(root: &Path, home: Option<&Path>) -> String {
+    use crate::steam::SteamKind;
+    match crate::steam::steam_kind(root) {
+        SteamKind::Snap => "Snap".into(),
+        SteamKind::Flatpak => "Flatpak".into(),
+        SteamKind::Native => match home.and_then(|h| root.strip_prefix(h).ok()) {
+            Some(rel) => format!("~/{}", rel.display()),
+            None => root.display().to_string(),
+        },
+    }
 }
 
 /// Connected screens from DRM: EDID name and maker code, preferred mode, connection.
@@ -244,5 +259,15 @@ mod tests {
         );
         assert!((m.hz - 60.0).abs() < 0.01, "{}", m.hz);
         assert!(parse_edid(&e[..100]).is_none());
+    }
+
+    #[test]
+    fn steam_labels_hide_the_home_folder() {
+        let home = Path::new("/home/someone");
+        let label = |p: &str| steam_label(Path::new(p), Some(home));
+        assert_eq!(label("/home/someone/.steam/debian-installation"), "~/.steam/debian-installation");
+        assert_eq!(label("/home/someone/snap/steam/common/.local/share/Steam"), "Snap");
+        assert_eq!(label("/home/someone/.var/app/com.valvesoftware.Steam/.local/share/Steam"), "Flatpak");
+        assert_eq!(label("/opt/steam"), "/opt/steam");
     }
 }

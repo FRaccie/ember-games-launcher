@@ -64,7 +64,11 @@ pub fn start(game: &Game, install: &GameInstall, dir: &Path) -> Result<(), Launc
         cmd.args(windows_args(game, install)).current_dir(dir);
         cmd.spawn()?;
     } else {
-        std::process::Command::new("steam").args(["-applaunch", &install.appid.to_string(), "-ember"]).spawn()?;
+        let mut cmd = match steam::steam_roots().first() {
+            Some(root) => steam::steam_command(root),
+            None => std::process::Command::new("steam"),
+        };
+        steam::spawn_reaped(cmd.args(["-applaunch", &install.appid.to_string(), "-ember"]))?;
     }
     Ok(())
 }
@@ -138,13 +142,50 @@ pub fn write_wrapper(data: &Path, game: &Game, install: &GameInstall, dir: &Path
     Ok(wrapper)
 }
 
-/// The launch option with the wrapper in front of %command% (kept as it was
-/// when the wrapper is already there).
+/// Where the wrapper is in a launch option, quoted or not, as a whole word: (start, end, quoted),
+/// quotes included in the range.
+fn wrapper_spans(opt: &str, wrapper: &str) -> Vec<(usize, usize, bool)> {
+    if wrapper.is_empty() {
+        return Vec::new();
+    }
+    opt.match_indices(wrapper)
+        .filter_map(|(i, _)| {
+            let end = i + wrapper.len();
+            let quoted = opt[..i].ends_with('"') && opt[end..].starts_with('"');
+            let (start, end) = if quoted { (i - 1, end + 1) } else { (i, end) };
+            let before = opt[..start].chars().last();
+            let after = opt[end..].chars().next();
+            (before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace))
+                .then_some((start, end, quoted))
+        })
+        .collect()
+}
+
+/// Whether the launch option runs the wrapper, quoted or not.
+pub fn has_wrapper(opt: &str, wrapper: &str) -> bool {
+    !wrapper_spans(opt, wrapper).is_empty()
+}
+
+/// The launch option with every copy of the wrapper taken out, with the space after it.
+fn strip_wrapper(opt: &str, wrapper: &str) -> String {
+    let mut out = opt.to_string();
+    for (start, end, _) in wrapper_spans(opt, wrapper).into_iter().rev() {
+        let gap = out[end..].len() - out[end..].trim_start().len();
+        let (start, end) =
+            if gap > 0 || start == 0 { (start, end + gap) } else { (out[..start].trim_end().len(), end) };
+        out.replace_range(start..end, "");
+    }
+    out
+}
+
+/// The launch option with the wrapper, quoted, in front of %command%. Kept as it was when the
+/// quoted wrapper is there once; an unquoted or doubled wrapper becomes one quoted copy.
 pub fn with_wrapper(old: &str, wrapper: &str) -> String {
     let quoted = format!("\"{wrapper}\"");
-    if old.contains(&quoted) {
+    if matches!(wrapper_spans(old, wrapper).as_slice(), [(_, _, true)]) {
         return old.to_string();
     }
+    let old = strip_wrapper(old, wrapper);
     let old = old.trim();
     if old.is_empty() {
         format!("{quoted} %command%")
@@ -156,10 +197,9 @@ pub fn with_wrapper(old: &str, wrapper: &str) -> String {
     }
 }
 
-/// The launch option with the wrapper taken out again.
+/// The launch option with the wrapper (quoted or not, every copy) taken out again.
 pub fn without_wrapper(old: &str, wrapper: &str) -> String {
-    let quoted = format!("\"{wrapper}\" ");
-    let out = old.replacen(&quoted, "", 1);
+    let out = strip_wrapper(old, wrapper);
     if out.trim() == "%command%" {
         String::new()
     } else {
@@ -194,7 +234,7 @@ pub fn set_launch_option(steam_root: &Path, appid: u32, wrapper: &Path, on: bool
 
 /// Whether every user's launch option for the game has the wrapper.
 pub fn launch_option_ready(steam_root: &Path, appid: u32, wrapper: &Path) -> bool {
-    let quoted = format!("\"{}\"", wrapper.to_string_lossy());
+    let wrapper = wrapper.to_string_lossy();
     let users = steam::users(steam_root);
     !users.is_empty()
         && users.iter().all(|u| {
@@ -204,7 +244,7 @@ pub fn launch_option_ready(steam_root: &Path, appid: u32, wrapper: &Path) -> boo
                 .and_then(|r| {
                     r.path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", &appid.to_string()])
                         .and_then(|a| a.str("LaunchOptions"))
-                        .map(|o| o.contains(&quoted))
+                        .map(|o| has_wrapper(o, &wrapper))
                 })
                 .unwrap_or(false)
         })
@@ -244,6 +284,26 @@ mod tests {
         assert_eq!(with_wrapper(&once, w), once);
         assert_eq!(without_wrapper(&once, w), "gamemoderun %command%");
         assert_eq!(without_wrapper(&with_wrapper("", w), w), "");
+    }
+
+    #[test]
+    fn wrapper_without_quotes_or_twice_is_one_quoted_copy() {
+        let w = "/home/p/.local/share/ember-games/steam-wrapper.sh";
+        let q = format!("\"{w}\"");
+        let bare = format!("{w} %command%");
+        assert!(has_wrapper(&bare, w));
+        assert_eq!(with_wrapper(&bare, w), format!("{q} %command%"));
+        // Seen on a laptop after an edit that missed the unquoted copy.
+        let twice = format!("{w} {q} %command%");
+        assert!(has_wrapper(&twice, w));
+        assert_eq!(with_wrapper(&twice, w), format!("{q} %command%"));
+        assert_eq!(without_wrapper(&bare, w), "");
+        assert_eq!(without_wrapper(&twice, w), "");
+        assert_eq!(without_wrapper(&format!("gamemoderun {w} %command% -x"), w), "gamemoderun %command% -x");
+        assert_eq!(without_wrapper(&format!("%command% -x {q}"), w), "%command% -x");
+        // Only the whole path counts.
+        assert!(!has_wrapper(&format!("{w}.old %command%"), w));
+        assert!(!has_wrapper(&format!("x{w} %command%"), w));
     }
 
     #[cfg(unix)]

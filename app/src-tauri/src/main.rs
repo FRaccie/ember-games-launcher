@@ -734,7 +734,7 @@ fn hand_off(data: &Path, root: PathBuf, edits: Vec<steamedit::Edit>) -> Res<()> 
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let job = dir.join(format!("{stamp}.json"));
-    let body = serde_json::to_vec(&steamedit::Job { steam_root: root, edits }).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(&steamedit::Job { steam_root: root.clone(), edits }).map_err(|e| e.to_string())?;
     install::write_atomic(&job, &body).map_err(|e| e.to_string())?;
     // The AppImage file, not the binary inside its mount: that mount goes when the launcher does.
     let exe = std::env::var_os("APPIMAGE")
@@ -764,7 +764,7 @@ fn hand_off(data: &Path, root: PathBuf, edits: Vec<steamedit::Edit>) -> Res<()> 
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = std::process::Command::new("steam").arg("-shutdown").spawn();
+    steam::ask_shutdown(&root);
     let outcome = steamedit::outcome_file(&job);
     let end = Instant::now() + Duration::from_secs(120);
     while !outcome.exists() {
@@ -800,7 +800,7 @@ async fn deck_layout(app: tauri::State<'_, App>, on: bool) -> Res<usize> {
         let n = if on { decklayout::set(&root, &ids)? } else { decklayout::remove(&root).map(|_| 1)? };
         if n > 0 && steam::steam_running() {
             if decklayout::game_mode() {
-                let _ = std::process::Command::new("steam").arg("-shutdown").spawn();
+                steam::ask_shutdown(&root);
             } else if steam::shutdown_steam(&root, std::time::Duration::from_secs(30)) {
                 steam::start_steam(&root);
             }
