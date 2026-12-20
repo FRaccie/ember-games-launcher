@@ -42,6 +42,9 @@ pub struct Facts {
     pub qpc_hz: Option<u64>,
     pub antivirus: Vec<Antivirus>,
     pub network: Network,
+    /// Linux: the Steam installs that have a games folder, the one the launcher uses first
+    /// (Snap, Flatpak, or the folder under ~).
+    pub steam_installs: Vec<String>,
     /// Known programs that add lag or hook the game, by label.
     pub apps: Vec<App>,
     pub game: Option<GameFacts>,

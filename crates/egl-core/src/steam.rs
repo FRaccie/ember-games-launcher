@@ -41,8 +41,29 @@ pub fn steam_roots() -> Vec<PathBuf> {
         out.push(home.join(".steam/steam"));
         out.push(home.join(".steam/debian-installation"));
         out.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+        out.push(home.join("snap/steam/common/.local/share/Steam"));
     }
     dedupe(out.into_iter().filter(|p| p.join("steamapps").is_dir()).collect())
+}
+
+/// How a Steam folder was installed (Linux): the Flatpak and the Snap are started through
+/// `flatpak` and `snap`; any other is the `steam` on PATH.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamKind {
+    Native,
+    Flatpak,
+    Snap,
+}
+
+pub fn steam_kind(steam: &Path) -> SteamKind {
+    let p = steam.to_string_lossy().replace('\\', "/");
+    if p.contains("/.var/app/com.valvesoftware.Steam/") {
+        SteamKind::Flatpak
+    } else if p.contains("/snap/steam/") {
+        SteamKind::Snap
+    } else {
+        SteamKind::Native
+    }
 }
 
 /// Whether two paths are the same folder (case and slashes aside when they do not exist).
@@ -210,8 +231,23 @@ pub fn steam_running() -> bool {
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("pgrep").args(["-x", "steam"]).output().map(|o| o.status.success()).unwrap_or(false)
+        // Not pgrep: it also lists zombies, and a `steam -shutdown` that exited stays one until
+        // its parent waits for it.
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+            e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                && std::fs::read_to_string(e.path().join("stat")).is_ok_and(|s| live_process_name(&s) == Some("steam"))
+        })
     }
+}
+
+/// The command name in the text of /proc/<pid>/stat, when the process is alive (not a zombie
+/// or dead). The name is in parentheses and may itself hold spaces and parentheses.
+#[cfg(any(not(windows), test))]
+fn live_process_name(stat: &str) -> Option<&str> {
+    let (head, rest) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    let state = rest.split_whitespace().next()?;
+    (!matches!(state, "Z" | "X" | "x")).then_some(name)
 }
 
 /// Which of these exe file names (case ignored) are running now: one look at
@@ -253,10 +289,47 @@ fn running_in(list: &str, names: &[String]) -> Vec<String> {
     out
 }
 
+/// The command that runs this Steam: its steam.exe (Windows); on Linux `steam` from PATH, or
+/// through `flatpak` / `snap` for those installs.
+pub fn steam_command(steam: &Path) -> std::process::Command {
+    use std::process::Command;
+    if cfg!(windows) {
+        return Command::new(steam.join("steam.exe"));
+    }
+    match steam_kind(steam) {
+        SteamKind::Native => Command::new("steam"),
+        SteamKind::Flatpak => {
+            let mut c = Command::new("flatpak");
+            c.args(["run", "com.valvesoftware.Steam"]);
+            c
+        }
+        SteamKind::Snap => {
+            let mut c = Command::new("snap");
+            c.args(["run", "steam"]);
+            c
+        }
+    }
+}
+
+/// Starts the command without waiting for it. On Linux a thread waits for it, so it does not
+/// stay behind as a zombie once it exits: a zombie named steam looks like a running Steam.
+pub fn spawn_reaped(cmd: &mut std::process::Command) -> std::io::Result<u32> {
+    #[allow(unused_mut)]
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    #[cfg(not(windows))]
+    std::thread::spawn(move || child.wait());
+    Ok(pid)
+}
+
+/// Asks this Steam to close, without waiting.
+pub fn ask_shutdown(steam: &Path) {
+    let _ = spawn_reaped(steam_command(steam).arg("-shutdown"));
+}
+
 /// Asks Steam to close and waits up to `wait` for it to go.
 pub fn shutdown_steam(steam: &Path, wait: std::time::Duration) -> bool {
-    let exe = if cfg!(windows) { steam.join("steam.exe") } else { PathBuf::from("steam") };
-    let _ = std::process::Command::new(exe).arg("-shutdown").spawn();
+    ask_shutdown(steam);
     let end = std::time::Instant::now() + wait;
     while std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -268,8 +341,7 @@ pub fn shutdown_steam(steam: &Path, wait: std::time::Duration) -> bool {
 }
 
 pub fn start_steam(steam: &Path) {
-    let exe = if cfg!(windows) { steam.join("steam.exe") } else { PathBuf::from("steam") };
-    let _ = std::process::Command::new(exe).spawn();
+    let _ = spawn_reaped(&mut steam_command(steam));
 }
 
 #[cfg(test)]
@@ -278,6 +350,35 @@ mod tests {
 
     fn app(appid: u32, exe: &str, folder: &str) -> SteamApp {
         SteamApp { appid, exe: exe.into(), folders: vec![folder.into()], label: None }
+    }
+
+    #[test]
+    fn zombies_are_not_running() {
+        assert_eq!(live_process_name("1234 (steam) S 1 1234 1234 0 -1"), Some("steam"));
+        assert_eq!(live_process_name("1234 (steam) Z 999 1234 1234 0 -1"), None);
+        assert_eq!(live_process_name("77 (a (b) c) R 1 2 3"), Some("a (b) c"));
+        assert_eq!(live_process_name("garbage"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_finished_child_is_reaped() {
+        let pid = spawn_reaped(&mut std::process::Command::new("true")).unwrap();
+        let stat = format!("/proc/{pid}/stat");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::fs::read_to_string(&stat).is_ok() {
+            assert!(std::time::Instant::now() < end, "{}", std::fs::read_to_string(&stat).unwrap_or_default());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn snap_and_flatpak_steam_are_known_by_their_folder() {
+        let kind = |p: &str| steam_kind(Path::new(p));
+        assert_eq!(kind("/home/p/snap/steam/common/.local/share/Steam"), SteamKind::Snap);
+        assert_eq!(kind("/home/p/.var/app/com.valvesoftware.Steam/.local/share/Steam"), SteamKind::Flatpak);
+        assert_eq!(kind("/home/p/.local/share/Steam"), SteamKind::Native);
+        assert_eq!(kind("/home/p/.steam/debian-installation"), SteamKind::Native);
     }
 
     #[test]
