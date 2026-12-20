@@ -11,6 +11,9 @@ One app for the Ember netplay mods on Windows and Linux (Steam Deck included):
   one over instead of installing a second copy; it can tell which release a copy is and check every file against it;
 - adds a mod to Steam as its own entry, with its artwork, so it starts from Big Picture and Game Mode;
 - starts the mod through the mod's own launcher;
+- shows the public rooms open now in SF4, SFxT and SFV Ember, with Join (Windows) and Copy link (see "Rooms and
+  friends");
+- shows your SF4 Ember friends and what they are doing (Windows);
 - zips the mods' logs per game or for all games, with only what is new since the last bundle that was sent.
 - checks the PC for the known causes of lag, a stretched picture, crashes and connection trouble (ping, loss and
   jitter to the mods' relays), fixes what it can itself with an Undo, and adds that PC check to every log bundle
@@ -53,6 +56,21 @@ release zip's central directory (two range requests, cached in `packages/`), so 
 CRC-32 without downloading the zip. Check files compares every package file; settings, logs and an uninstaller are
 not package files and are left alone. A copy whose launcher changed since the launcher last saw it (the mod's own
 updater ran) shows "Changed outside the launcher".
+
+## Rooms and friends
+
+**Rooms** reads each game's public list, the one embernetplay.link/rooms shows. The catalog's `rooms` block names the
+list and the game's link scheme. It refreshes every 20 seconds, only while the tab shows and the window has focus. Join
+opens the mod's own room link, built from checked ids, when Windows has a handler for it; on Linux there is Copy link.
+
+**Friends** (SF4 Ember, Windows) starts the mod's own `sf4-net.exe` and sends it one request. The Ember ID stays with
+that helper: the launcher never reads its files, and it changes nothing in the friends list. The request also reports
+the player, so:
+
+- it always says `offline`, and is never sent while a game or mod launcher of the catalog runs on this PC;
+- it moves the player's "last online", so it goes out only when the tab is opened without a list or Refresh is pressed,
+  at least 30 seconds apart;
+- the name, country and main sent are the ones in Ember's settings; without a name there nothing is sent.
 
 ## SFxT game data
 
@@ -162,6 +180,8 @@ crates/egl-core              all the logic, tested without a window
   install.rs                 download, verify, unpack, swap in, state
   existing.rs                copies installed without the launcher, which release a copy is
   package.rs                 a package's file list from its zip directory, checking a folder against it
+  rooms.rs                   the public rooms lists, join and share links
+  friends/                   SF4 Ember friends through the mod's own helper (Windows)
   launch.rs                  starting, Linux wrapper and launch options
   shortcuts.rs               Steam entries and artwork
   logs.rs                    log bundles and the sent ledger

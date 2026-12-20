@@ -1,6 +1,7 @@
 - [[Home]]
 - [[Set up your games|Set-up-your-games]]
 - [[Install and play|Install-and-play]]
+- [[Rooms and friends|Rooms-and-friends]]
 - [[Updates]]
 - [[Steam and Steam Deck|Steam-and-Steam-Deck]]
 - [[When something goes wrong|When-something-goes-wrong]]
