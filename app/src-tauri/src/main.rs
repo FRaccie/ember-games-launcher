@@ -503,8 +503,8 @@ async fn check_mod(app: tauri::State<'_, App>, id: String) -> Res<CheckResult> {
     let check =
         tauri::async_runtime::spawn_blocking(move || package::check(&dir, &files)).await.map_err(|e| e.to_string())?;
     let mut now = rec.clone();
-    // The same release as recorded: a channel the player switched to since stays, for the next update.
-    if release.tag != rec.tag {
+    // A channel the player chose stays, for the next update.
+    if !app.state.lock().unwrap().channels.contains_key(&id) {
         now.channel = channel.clone();
     }
     now.tag = release.tag.clone();
