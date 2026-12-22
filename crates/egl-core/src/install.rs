@@ -82,6 +82,13 @@ impl State {
     pub fn load(path: &Path) -> State {
         std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
+    /// Lets go of a tournament test app an older launcher took over as SF4 Ember: an update would replace it
+    /// in place. Its folder stays. Returns whether there was one.
+    pub fn forget_test_apps(&mut self) -> bool {
+        let before = self.mods.len();
+        self.mods.retain(|_, m| !crate::existing::is_test_app(&m.dir));
+        self.mods.len() != before
+    }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         write_atomic(path, serde_json::to_string_pretty(self).unwrap().as_bytes())
     }
@@ -365,6 +372,25 @@ mod tests {
             }
         }
         z.finish().unwrap();
+    }
+
+    #[test]
+    fn forgets_a_test_app_taken_over_as_the_mod() {
+        let t = tempfile::tempdir().unwrap();
+        let mut state = State::default();
+        for (id, text) in [("usf4", "sf4e-tournament-test"), ("other", "sf4e")] {
+            let dir = t.path().join(id);
+            std::fs::create_dir(&dir).unwrap();
+            let dll: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            std::fs::write(dir.join("Sidecar.dll"), dll).unwrap();
+            let rec = serde_json::json!({ "channel": "stable", "tag": "unknown", "dir": dir, "installedAt": 0,
+                "gameDir": "", "appid": 45760, "adopted": true });
+            state.mods.insert(id.into(), serde_json::from_value(rec).unwrap());
+        }
+        assert!(state.forget_test_apps());
+        assert_eq!(state.mods.keys().collect::<Vec<_>>(), ["other"]);
+        assert!(t.path().join("usf4/Sidecar.dll").is_file(), "its folder stays");
+        assert!(!state.forget_test_apps());
     }
 
     #[test]

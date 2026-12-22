@@ -447,9 +447,10 @@ async fn adopt_mod(app: tauri::State<'_, App>, id: String, dir: String) -> Res<I
     let lists = release_lists(&app, &game).await.unwrap_or_default();
     let known =
         existing::identify(&app.http, &game, &copy.dir, &lists, &app.data.join("packages")).await.ok().flatten();
-    let channel = known
-        .as_ref()
-        .map(|(c, _)| c.clone())
+    // A channel the player chose stays: the next update then switches the copy to it.
+    let chosen = app.state.lock().unwrap().channels.get(&id).filter(|c| game.module.channel(c).is_some()).cloned();
+    let channel = chosen
+        .or_else(|| known.as_ref().map(|(c, _)| c.clone()))
         .unwrap_or_else(|| status::channel_for(&game, &app.state.lock().unwrap()));
     let tag = match (&known, &copy.version) {
         (Some((_, r)), _) => r.tag.clone(),
@@ -502,8 +503,11 @@ async fn check_mod(app: tauri::State<'_, App>, id: String) -> Res<CheckResult> {
     let check =
         tauri::async_runtime::spawn_blocking(move || package::check(&dir, &files)).await.map_err(|e| e.to_string())?;
     let mut now = rec.clone();
+    // A channel the player chose stays, for the next update.
+    if !app.state.lock().unwrap().channels.contains_key(&id) {
+        now.channel = channel.clone();
+    }
     now.tag = release.tag.clone();
-    now.channel = channel.clone();
     if check.ok() {
         now.launcher_crc = package::crc_of(&rec.dir.join(&game.module.launcher)).ok();
     }
@@ -1544,7 +1548,12 @@ fn main() {
     }
     let data = install::data_dir();
     let _ = std::fs::create_dir_all(&data);
-    let state = State::load(&data.join("state.json"));
+    let mut state = State::load(&data.join("state.json"));
+    if state.forget_test_apps() {
+        if let Err(e) = state.save(&data.join("state.json")) {
+            eprintln!("state: {e}");
+        }
+    }
     let http = install::client();
     let builder = tauri::Builder::default();
     // Must come first: a second start only shows the running launcher and exits.
