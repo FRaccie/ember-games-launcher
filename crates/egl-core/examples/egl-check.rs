@@ -73,8 +73,9 @@ async fn main() {
                 lists.push((ch.clone(), serde_json::from_str(&text).expect("release list")));
             }
             println!(
-                "mod folder: {}  build info: {:?}",
+                "mod folder: {}  tournament test app: {}  build info: {:?}",
                 existing::is_mod_folder(game, dir),
+                existing::is_test_app(dir),
                 existing::version_from_files(dir)
             );
             let t = std::time::Instant::now();

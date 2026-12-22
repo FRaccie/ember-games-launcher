@@ -38,9 +38,25 @@ pub struct Found {
 
 /// Whether `dir` holds this mod: its launcher and, when the catalog names
 /// one, its marker file (USF4's and SFV's launchers are both Launcher.exe).
+/// The old tournament test app looks the same but is never a copy of the mod.
 pub fn is_mod_folder(game: &Game, dir: &Path) -> bool {
     dir.join(&game.module.launcher).is_file()
         && game.module.existing.marker.as_deref().is_none_or(|m| dir.join(m).is_file())
+        && !is_test_app(dir)
+}
+
+/// The settings folder of "Ember Tournament Test", the zip SF4 testers used before tournament mode was in
+/// Nightly. Only its Sidecar.dll holds this name.
+const TEST_APP_DATA: &str = "sf4e-tournament-test";
+
+/// Whether `dir` holds the tournament test app. Its Sidecar.dll decides: VERSION-TEST.txt stays behind when
+/// a normal Ember is installed over it. A folder with BUILD_INFO.txt alone is a normal Ember, unread.
+pub fn is_test_app(dir: &Path) -> bool {
+    if !dir.join("VERSION-TEST.txt").is_file() && dir.join("BUILD_INFO.txt").is_file() {
+        return false;
+    }
+    let name: Vec<u8> = TEST_APP_DATA.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::read(dir.join("Sidecar.dll")).is_ok_and(|b| b.windows(name.len()).any(|w| w == name))
 }
 
 /// The release the package's BUILD_INFO.txt names ("Release: 1.6.1").
@@ -265,6 +281,28 @@ mod tests {
         std::fs::write(t.path().join("Sidecar.dll"), "").unwrap();
         assert!(is_mod_folder(usf4, t.path()));
         assert!(!is_mod_folder(sfv, t.path()), "SF4's folder is not SFV's, though both have Launcher.exe");
+    }
+
+    #[test]
+    fn the_tournament_test_app_is_never_a_copy_of_the_mod() {
+        let c = Catalog::bundled();
+        let usf4 = c.game("usf4").unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let put = |name: &str, body: &[u8]| std::fs::write(t.path().join(name), body).unwrap();
+        let dll: Vec<u8> = "MZ..sf4e-tournament-test\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        put("Launcher.exe", b"");
+        put("Sidecar.dll", &dll);
+        assert!(is_test_app(t.path()) && !is_mod_folder(usf4, t.path()), "without its version file");
+        put("VERSION-TEST.txt", b"Ember Tournament Test 1.7.1 (build 11)\r\nbranch x\r\n");
+        assert!(is_test_app(t.path()) && !is_mod_folder(usf4, t.path()));
+
+        // A normal Ember installed over it: the version file stays, the DLL is Ember's.
+        put("Sidecar.dll", b"MZ sf4e");
+        put("BUILD_INFO.txt", b"Release: 1.7.4\n");
+        assert!(!is_test_app(t.path()) && is_mod_folder(usf4, t.path()));
+        // The test app unzipped over a normal Ember.
+        put("Sidecar.dll", &dll);
+        assert!(is_test_app(t.path()) && !is_mod_folder(usf4, t.path()));
     }
 
     fn gh(tag: &str, asset: &str, at: &str) -> GhRelease {
