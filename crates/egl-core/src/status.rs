@@ -45,6 +45,8 @@ pub struct GameStatus {
     /// The mod starts the game folder chosen in the mod itself, not the one found here (SFxT,
     /// unless the player picked the folder in the launcher).
     pub mod_chooses_game: bool,
+    /// The installed mod carries DXVK, so it has Vulkan settings to change (SF4 Ember).
+    pub vulkan: bool,
     /// Ember's bridge lists the game's public rooms (the Rooms tab).
     pub rooms: bool,
 }
@@ -178,6 +180,8 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
                     .iter()
                     .map(|c| ChannelInfo { id: c.id.clone(), label: c.label.clone() })
                     .collect(),
+                vulkan: crate::embercfg::supported(&g.id)
+                    && installed.as_ref().is_some_and(|m| crate::dxvk::carried(&m.dir)),
                 installed,
                 launch_ready,
                 prefix_ready,

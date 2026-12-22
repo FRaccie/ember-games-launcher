@@ -22,7 +22,7 @@ One app for the Ember netplay mods on Windows and Linux (Steam Deck included):
 - goes back to the release before the installed one (Game options, Previous version);
 - changes SF4 Ember's own settings while the game is closed (Game options, Ember settings);
 - changes SF4 Ember's Vulkan (DXVK) settings and the player's own dxvk.conf lines (Game options, Vulkan (DXVK)), and
-  says when the last start could not use Vulkan;
+  says when the last start could not use Vulkan; only shown when the installed Ember build has Vulkan;
 - Windows: closing the window keeps it in the tray, where it uses almost no memory (Settings turns that off);
 - Steam Deck: Settings, Steam Deck back buttons sets Steam's Gamepad layout with L4 = LB, L5 = LT, R4 = RB and
   R5 = RT for each Ember game found, except games the player already picked a layout for. The layout is made from

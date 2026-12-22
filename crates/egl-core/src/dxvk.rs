@@ -68,6 +68,15 @@ fn specs() -> Vec<Spec> {
     ]
 }
 
+/// Whether the Ember build in `mod_dir` carries DXVK (inside its Sidecar.dll). Its build receipt says so:
+/// `dxvk: {tag, sha256}`; null, or no such field, in a build without. Not the version or channel: any build can lack it.
+pub fn carried(mod_dir: &Path) -> bool {
+    std::fs::read_to_string(mod_dir.join("build-provenance.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+        .is_some_and(|v| v["dxvk"]["tag"].as_str().is_some_and(|t| !t.is_empty()))
+}
+
 /// Whether Ember keeps the value; the reason when it does not.
 fn valid(s: &Spec, v: &Value) -> Result<(), String> {
     let bad = || format!("{} cannot be {v}", s.label);
@@ -130,8 +139,6 @@ pub struct Extra {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
-    /// Ember has written its Vulkan settings here; without them this Ember may be too old to have any.
-    pub known: bool,
     pub enabled: bool,
     pub rows: Vec<Row>,
     pub last: Option<LastStart>,
@@ -276,7 +283,6 @@ pub fn read(file: &Path, gpus: &[String]) -> Result<View, String> {
     let doc = embercfg::parse(&embercfg::read_text(file)?)?;
     let rows = rows(&doc, gpus)?;
     Ok(View {
-        known: section(&doc)?.is_some(),
         enabled: rows.iter().any(|r| r.key == "enabled" && r.value == json!(true)),
         rows,
         last: last_start(&file.with_file_name("logs")),
@@ -414,6 +420,23 @@ mod tests {
     }
 
     #[test]
+    fn only_a_build_whose_receipt_names_dxvk_carries_it() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!carried(d.path()), "no receipt");
+        for (receipt, has) in [
+            (r#"{"branch":"nightly","dxvk":{"tag":"v3.1.1","sha256":"ab"},"testsPassed":1}"#, true),
+            ("\u{feff}{\"dxvk\":{\"tag\":\"v3.1.1\",\"sha256\":\"ab\"}}", true),
+            (r#"{"branch":"nightly","dxvk":null}"#, false),
+            (r#"{"branch":"release"}"#, false),
+            (r#"{"dxvk":{}}"#, false),
+            (r#"{"dxvk":{"tag":"v3"#, false),
+        ] {
+            std::fs::write(d.path().join("build-provenance.json"), receipt).unwrap();
+            assert_eq!(carried(d.path()), has, "{receipt}");
+        }
+    }
+
+    #[test]
     fn values_are_bounded_as_ember_bounds_them() {
         let t = file("");
         let ok = |k: &str, v: Value| assert!(set(&t, k, &v).is_ok(), "{k} {v}");
@@ -516,10 +539,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = embercfg::path(d.path());
         std::fs::write(&f, file("")).unwrap();
-        assert!(!read(&f, &[]).unwrap().known);
+        assert!(!read(&f, &[]).unwrap().enabled);
         write(&f, "enabled", &json!(true)).unwrap();
         let v = read(&f, &[]).unwrap();
-        assert!(v.known && v.enabled && v.extra.text.is_empty());
+        assert!(v.enabled && v.extra.text.is_empty());
 
         let x = d.path().join("dxvk.user.conf");
         write_extra(&f, "", "").unwrap();

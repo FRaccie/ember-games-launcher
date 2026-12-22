@@ -553,8 +553,8 @@ function options(id) {
       ${g.disc ? (g.installed ? `<button class="btn" data-do-dialog="disc">Use another disc…</button>` : "") : `<button class="btn" data-do-dialog="find">Change game folder</button>`}
       ${g.installed ? `<button class="btn" data-bundle="${esc(id)}">Zip new logs</button>` : ""}
       ${g.installed ? `<button class="btn" data-back="${esc(id)}">Previous version…</button>` : ""}
-      ${g.installed && id === "usf4" ? `<button class="btn" data-ecfg-open="${esc(id)}">Ember settings…</button>
-      <button class="btn" data-dxvk-open="${esc(id)}">Vulkan (DXVK)…</button>` : ""}
+      ${g.installed && id === "usf4" ? `<button class="btn" data-ecfg-open="${esc(id)}">Ember settings…</button>` : ""}
+      ${g.vulkan ? `<button class="btn" data-dxvk-open="${esc(id)}">Vulkan (DXVK)…</button>` : ""}
       ${g.installed ? `<button class="btn ghost" data-uninstall="${esc(id)}">${g.installed.adopted ? "Stop managing" : "Uninstall mod"}</button>` : ""}
     </div>
     <div class="buttons"><button class="btn" data-close>Back</button></div>`);
@@ -647,7 +647,6 @@ function dxvkRender(focus) {
   if (v.enabled && v.last) notes.push(v.last.inUse
     ? `<div class="note">Last start (${esc(v.last.at)}): drawn with ${esc(v.last.text)}.</div>`
     : `<div class="note warn">Last start (${esc(v.last.at)}): ${esc(v.last.text)}</div>`);
-  if (!v.known) notes.push(`<div class="note warn">Ember has not saved any Vulkan settings on this PC yet. An SF4 Ember version without Vulkan ignores what you set here.</div>`);
   if (v.running) notes.push(`<div class="note warn">The game is running. Changes are saved and apply at the next start. Do not change settings in the game's own menu before you close it: Ember then saves its own copy over these.</div>`);
   openDialog(`<span class="eyebrow">${esc(g.name)}</span><h1>Vulkan (DXVK)</h1><div class="rule"></div>
     <p class="muted">The same settings as in Ember's menu under Settings, System. Changes apply the next time the game starts.</p>

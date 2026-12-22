@@ -1120,7 +1120,11 @@ async fn dxvk_panel(
         return Err(format!("Close {} first: Ember may be writing its settings.", running.join(", ")));
     }
     let file = ember_file(app, id)?;
+    let mod_dir = app.state.lock().unwrap().mods.get(id).map(|m| m.dir.clone());
     tauri::async_runtime::spawn_blocking(move || {
+        if !mod_dir.is_some_and(|d| egl_core::dxvk::carried(&d)) {
+            return Err("The installed SF4 Ember has no Vulkan (DXVK).".into());
+        }
         if let Some(change) = change {
             change(&file)?;
         }
