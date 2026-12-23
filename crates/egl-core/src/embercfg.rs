@@ -170,13 +170,16 @@ pub fn supported(game_id: &str) -> bool {
     game_id == "usf4"
 }
 
-/// The rows with their values in the file.
-pub fn read(file: &Path) -> Result<Vec<Row>, String> {
-    let text = std::fs::read_to_string(file).map_err(|_| {
+pub(crate) fn read_text(file: &Path) -> Result<String, String> {
+    std::fs::read_to_string(file).map_err(|_| {
         "Ember's settings are made the first time the game starts with Ember. Start it once, then come back."
             .to_string()
-    })?;
-    let doc = parse(&text)?;
+    })
+}
+
+/// The rows with their values in the file.
+pub fn read(file: &Path) -> Result<Vec<Row>, String> {
+    let doc = parse(&read_text(file)?)?;
     Ok(specs()
         .into_iter()
         .map(|s| Row {
@@ -223,8 +226,12 @@ pub fn set(text: &str, key: &str, value: &Value) -> Result<String, String> {
         valid(&s, &v)?;
         sec.insert(key.into(), v);
     }
+    to_text(doc, text)
+}
+
+/// The document as Ember writes it, with the last line break of the text it came from.
+pub(crate) fn to_text(doc: Map<String, Value>, text: &str) -> Result<String, String> {
     let mut out = serde_json::to_string_pretty(&Value::Object(doc)).unwrap();
-    // Keep the file's last line break as it was.
     if text.ends_with('\n') {
         out.push('\n');
     }
@@ -234,12 +241,17 @@ pub fn set(text: &str, key: &str, value: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-/// Changes one setting in the file. Holds Ember's own lock (settings.lock) on Windows while it reads and
-/// writes, the way Ember does, and replaces the file in one step.
+/// Changes one setting in the file.
 pub fn write(file: &Path, key: &str, value: &Value) -> Result<(), String> {
+    update(file, |text| set(text, key, value))
+}
+
+/// Changes the file. Holds Ember's own lock (settings.lock) on Windows while it reads and
+/// writes, the way Ember does, and replaces the file in one step.
+pub(crate) fn update(file: &Path, change: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
     let _lock = lock(file)?;
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let out = set(&text, key, value)?;
+    let out = change(&text)?;
     if out == text {
         return Ok(());
     }
@@ -249,19 +261,19 @@ pub fn write(file: &Path, key: &str, value: &Value) -> Result<(), String> {
 #[cfg(windows)]
 fn lock(file: &Path) -> Result<std::fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(file.with_file_name("settings.lock"))
-        .map_err(|_| {
-            "Ember is using its settings right now. Close the game and Ember's own launcher, then try again.".into()
-        })
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false).share_mode(0);
+    // Ember holds it for a few milliseconds at a time.
+    for _ in 0..25 {
+        if let Ok(f) = open.open(file.with_file_name("settings.lock")) {
+            return Ok(f);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err("Ember is using its settings right now. Close the game and Ember's own launcher, then try again.".into())
 }
 
-/// Linux: the game runs under Proton, whose file locks Linux cannot see; the game is closed anyway.
+/// Linux: the game runs under Proton, whose file locks Linux cannot see; every caller has the game closed.
 #[cfg(not(windows))]
 fn lock(_: &Path) -> Result<Option<std::fs::File>, String> {
     Ok(None)

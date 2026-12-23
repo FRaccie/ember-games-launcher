@@ -190,6 +190,11 @@ fn adapters() -> Vec<(String, bool)> {
     out
 }
 
+/// The graphics cards, without Windows' software one and virtual displays.
+pub fn gpu_names() -> Vec<String> {
+    gpus().0.into_iter().filter(|g| ["NVIDIA", "AMD", "Intel"].contains(&g.vendor.as_str())).map(|g| g.name).collect()
+}
+
 fn gpus() -> (Vec<Gpu>, Vec<(String, bool)>) {
     let live = adapters();
     let class = hklm(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");

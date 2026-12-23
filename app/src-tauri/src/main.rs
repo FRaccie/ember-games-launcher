@@ -1108,6 +1108,59 @@ async fn ember_setting_set(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+struct DxvkPanel {
+    #[serde(flatten)]
+    view: egl_core::dxvk::View,
+    running: bool,
+}
+
+/// Runs `change` on Ember's settings file, then reads the Vulkan panel again. Ember reads these at its start only, so
+/// with the game running a change waits for the next one. Not under Proton: Ember's settings lock cannot be seen there.
+async fn dxvk_panel(
+    app: &App,
+    id: &str,
+    change: Option<impl FnOnce(&std::path::Path) -> Res<()> + Send + 'static>,
+) -> Res<DxvkPanel> {
+    let running = running_for(app, Some(id));
+    if change.is_some() && !running.is_empty() && !cfg!(windows) {
+        return Err(format!("Close {} first: Ember may be writing its settings.", running.join(", ")));
+    }
+    let file = ember_file(app, id)?;
+    let mod_dir = app.state.lock().unwrap().mods.get(id).map(|m| m.dir.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        if !mod_dir.is_some_and(|d| egl_core::dxvk::carried(&d)) {
+            return Err("The installed SF4 Ember has no Vulkan (DXVK).".into());
+        }
+        if let Some(change) = change {
+            change(&file)?;
+        }
+        Ok(DxvkPanel { view: egl_core::dxvk::read(&file, &pccheck::gpu_names())?, running: !running.is_empty() })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn dxvk_settings(app: tauri::State<'_, App>, id: String) -> Res<DxvkPanel> {
+    dxvk_panel(&app, &id, None::<fn(&std::path::Path) -> Res<()>>).await
+}
+
+#[tauri::command]
+async fn dxvk_setting_set(
+    app: tauri::State<'_, App>,
+    id: String,
+    key: String,
+    value: serde_json::Value,
+) -> Res<DxvkPanel> {
+    dxvk_panel(&app, &id, Some(move |f: &std::path::Path| egl_core::dxvk::write(f, &key, &value))).await
+}
+
+#[tauri::command]
+async fn dxvk_extra_set(app: tauri::State<'_, App>, id: String, text: String, was: String) -> Res<DxvkPanel> {
+    dxvk_panel(&app, &id, Some(move |f: &std::path::Path| egl_core::dxvk::write_extra(f, &text, &was))).await
+}
+
 /// The PC check for one game (or the PC alone), to show before anything is sent.
 #[tauri::command]
 async fn pc_check(app: tauri::State<'_, App>, id: Option<String>) -> Res<PcCheckView> {
@@ -1646,6 +1699,9 @@ fn main() {
             crash_check,
             crash_ack,
             ember_settings,
+            dxvk_settings,
+            dxvk_setting_set,
+            dxvk_extra_set,
             ember_setting_set,
             public_rooms,
             join_room,
