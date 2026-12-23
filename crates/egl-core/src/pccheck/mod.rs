@@ -310,10 +310,16 @@ fn game_facts(
             g.compat_flags = win::compat_flags(&g.exe_name);
         }
         let steam = crate::steam::steam_roots();
-        g.launch_options = files::launch_options(&steam, i.appid);
+        g.launch_options = match i.shortcut {
+            Some(id) => steam
+                .first()
+                .and_then(|r| crate::shortcuts::launch_options(r, id).into_iter().find(|o| !o.trim().is_empty())),
+            None => files::launch_options(&steam, i.appid),
+        };
         if !cfg!(windows) {
-            let last = files::proton_last_run(&i.dir, i.appid).map(|v| format!("Proton {v} last ran the game"));
-            g.proton = match (files::proton_for(&steam, i.appid), last) {
+            let last = files::proton_last_run(&crate::steam::proton_prefix(i))
+                .map(|v| format!("Proton {v} last ran the game"));
+            g.proton = match (files::proton_for(&steam, i.steam_id()), last) {
                 (Some(p), Some(l)) => Some(format!("{p}; {l}")),
                 (p, l) => p.or(l),
             };

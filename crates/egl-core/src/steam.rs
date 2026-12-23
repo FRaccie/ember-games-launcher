@@ -15,6 +15,39 @@ pub struct GameInstall {
     pub exe: PathBuf,
     /// Found from a folder the player picked, not from Steam.
     pub manual: bool,
+    /// Linux, a copy Steam did not install: the player's own non-Steam entry for its exe. Steam
+    /// runs the game as that id, and `library` is the one holding the id's Proton prefix.
+    pub shortcut: Option<u32>,
+}
+
+impl GameInstall {
+    /// The id Steam runs this copy as: the app, or the player's non-Steam entry for it.
+    pub fn steam_id(&self) -> u32 {
+        self.shortcut.unwrap_or(self.appid)
+    }
+
+    /// Whether Steam installed this copy: its manifest names this folder.
+    fn steam_installed(&self) -> bool {
+        !self.library.as_os_str().is_empty()
+            && steam_installdir(&self.library, self.appid)
+                .is_some_and(|d| same_folder(&self.library.join("steamapps").join("common").join(d), &self.dir))
+    }
+
+    /// This copy as Steam can run it on Linux: one Steam did not install has no app to start, so
+    /// it goes through the player's non-Steam entry for its exe, when there is one.
+    pub fn through_shortcut(mut self, roots: &[PathBuf]) -> GameInstall {
+        // Play and setup go through the first Steam, so only its entries count.
+        let Some(root) = roots.first().filter(|_| !self.steam_installed()) else { return self };
+        let libs = libraries(root);
+        let home = |id: u32| libs.iter().find(|l| l.join(format!("steamapps/compatdata/{id}")).is_dir());
+        let ids = crate::shortcuts::ids_for_exe(root, &self.exe);
+        // An entry that ran already (it has a prefix) before one that did not.
+        if let Some(&id) = ids.iter().find(|id| home(**id).is_some()).or(ids.first()) {
+            self.library = home(id).unwrap_or(root).clone();
+            self.shortcut = Some(id);
+        }
+        self
+    }
 }
 
 /// Steam folders that exist on this PC, best first.
@@ -129,52 +162,46 @@ pub fn exe_in(dir: &Path, app: &SteamApp) -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-/// Looks for one of the apps in every library, in the order the apps are
-/// listed (the catalog lists the version players use most first).
+/// The folder name Steam's manifest gives the app in this library, when Steam installed it there.
+fn steam_installdir(library: &Path, appid: u32) -> Option<String> {
+    let text = std::fs::read_to_string(library.join(format!("steamapps/appmanifest_{appid}.acf"))).ok()?;
+    manifest_installdir(&text, appid)
+}
+
+/// Looks for the apps in every library, in the order they are listed (the catalog lists the
+/// version players use most first). One Steam has a manifest for wins over one found only by its
+/// folder name: both SFxT versions use the same folder and exe.
 pub fn find_game(roots: &[PathBuf], apps: &[SteamApp]) -> Option<GameInstall> {
     let libs: Vec<PathBuf> = dedupe(roots.iter().flat_map(|r| libraries(r)).collect());
-    for app in apps {
-        for lib in &libs {
-            let common = lib.join("steamapps").join("common");
-            let mut folders = Vec::new();
-            if let Ok(text) =
-                std::fs::read_to_string(lib.join("steamapps").join(format!("appmanifest_{}.acf", app.appid)))
-            {
-                folders.extend(manifest_installdir(&text, app.appid));
-            }
-            folders.extend(app.folders.iter().cloned());
-            for f in folders {
-                let dir = common.join(&f);
-                if let Some(exe) = exe_in(&dir, app) {
-                    return Some(GameInstall { appid: app.appid, library: lib.clone(), dir, exe, manual: false });
-                }
-            }
-        }
-    }
-    None
+    let at = |app: &SteamApp, lib: &Path, folder: &str| {
+        let dir = lib.join("steamapps").join("common").join(folder);
+        let exe = exe_in(&dir, app)?;
+        Some(GameInstall { appid: app.appid, library: lib.to_path_buf(), dir, exe, manual: false, shortcut: None })
+    };
+    let pairs = || apps.iter().flat_map(|app| libs.iter().map(move |lib| (app, lib)));
+    pairs()
+        .find_map(|(app, lib)| at(app, lib, &steam_installdir(lib, app.appid)?))
+        .or_else(|| pairs().find_map(|(app, lib)| app.folders.iter().find_map(|f| at(app, lib, f))))
 }
 
 /// A folder the player picked: the game folder, or the folder that holds the
-/// exe (so SFV's Binaries\Win64 also works).
+/// exe (so SFV's Binaries\Win64 also works). When several apps fit, the one Steam installed there.
 pub fn from_folder(picked: &Path, apps: &[SteamApp]) -> Option<GameInstall> {
-    for app in apps {
-        let mut dir = picked.to_path_buf();
-        for _ in 0..4 {
-            if let Some(exe) = exe_in(&dir, app) {
-                let library = dir
-                    .ancestors()
-                    .find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps")))
-                    .and_then(|s| s.parent())
-                    .map(Path::to_path_buf)
-                    .unwrap_or_default();
-                return Some(GameInstall { appid: app.appid, library, dir, exe, manual: true });
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
-    }
-    None
+    let mut fits: Vec<GameInstall> = apps.iter().filter_map(|app| picked_app(picked, app)).collect();
+    let by_steam = fits.iter().position(GameInstall::steam_installed);
+    (!fits.is_empty()).then(|| fits.swap_remove(by_steam.unwrap_or(0)))
+}
+
+fn picked_app(picked: &Path, app: &SteamApp) -> Option<GameInstall> {
+    let dir = picked.ancestors().take(4).find(|d| exe_in(d, app).is_some())?.to_path_buf();
+    let library = dir
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps")))
+        .and_then(|s| s.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let exe = exe_in(&dir, app)?;
+    Some(GameInstall { appid: app.appid, library, dir, exe, manual: true, shortcut: None })
 }
 
 /// userdata/<id> folders of accounts that logged in here (0 is a placeholder).
@@ -193,9 +220,9 @@ pub fn users(steam: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The game's Proton prefix (Linux): <library>/steamapps/compatdata/<appid>/pfx.
+/// The game's Proton prefix (Linux): <library>/steamapps/compatdata/<steam id>/pfx.
 pub fn proton_prefix(game: &GameInstall) -> PathBuf {
-    game.library.join(format!("steamapps/compatdata/{}/pfx", game.appid))
+    game.library.join(format!("steamapps/compatdata/{}/pfx", game.steam_id()))
 }
 
 /// The exe names of the running processes, lower case (Windows). One snapshot takes a few
@@ -347,6 +374,7 @@ pub fn start_steam(steam: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vdf::Bin;
 
     fn app(appid: u32, exe: &str, folder: &str) -> SteamApp {
         SteamApp { appid, exe: exe.into(), folders: vec![folder.into()], label: None }
@@ -434,6 +462,81 @@ mod tests {
 
         let only_steam = [app(209120, "SFTK.exe", "SFxT")];
         assert_eq!(find_game(&[steam], &only_steam).unwrap().appid, 209120);
+    }
+
+    #[test]
+    fn apps_sharing_a_folder_are_told_apart_by_steams_manifest() {
+        let t = tempfile::tempdir().unwrap();
+        let steam = t.path().join("Steam");
+        let name = "Street Fighter X Tekken";
+        let dir = steam.join("steamapps/common").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SFTK.exe"), b"").unwrap();
+        let apps = [app(55550, "SFTK.exe", name), app(209120, "SFTK.exe", name)];
+        let ids = || {
+            let found = find_game(std::slice::from_ref(&steam), &apps).unwrap();
+            (found.appid, from_folder(&dir, &apps).unwrap().appid)
+        };
+        let manifest = |id: u32| {
+            let text = format!("\"AppState\" {{ \"appid\" \"{id}\" \"installdir\" \"{name}\" }}");
+            std::fs::write(steam.join(format!("steamapps/appmanifest_{id}.acf")), text).unwrap();
+        };
+        // No manifest: the first app listed.
+        assert_eq!(ids(), (55550, 55550));
+        manifest(209120);
+        assert_eq!(ids(), (209120, 209120));
+        // Both installed: the first app listed again.
+        manifest(55550);
+        assert_eq!(ids(), (55550, 55550));
+    }
+
+    #[test]
+    fn a_copy_steam_did_not_install_goes_through_the_players_entry() {
+        let t = tempfile::tempdir().unwrap();
+        let steam = t.path().join("Steam");
+        let dir = t.path().join("Games/SFxT Complete");
+        let cfg = steam.join("userdata/7/config");
+        for d in [&dir, &cfg, &steam.join("steamapps/compatdata")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(dir.join("SFTK.exe"), b"").unwrap();
+        let apps = [app(55550, "SFTK.exe", "SFxT")];
+        let located = || from_folder(&dir, &apps).unwrap().through_shortcut(std::slice::from_ref(&steam));
+        assert_eq!(located().shortcut, None);
+
+        // Two entries for the exe and one for something else, as Steam stores them.
+        let entry = |id: u32, exe: String| {
+            let s = |v: &str| Bin::Str(v.into());
+            Bin::Map(vec![("appid".into(), Bin::Int(id as i32)), ("Exe".into(), s(&exe)), ("AppName".into(), s("x"))])
+        };
+        let own = format!("\"{}\"", dir.join("SFTK.exe").display());
+        let (first, ran) = (0x9000_0001, 0x9000_0002);
+        let list = vec![
+            ("0".into(), entry(0x9000_0003, "\"/usr/bin/other\"".into())),
+            ("1".into(), entry(first, own.clone())),
+            ("2".into(), entry(ran, own)),
+        ];
+        let file = Bin::Map(vec![("shortcuts".into(), Bin::Map(list))]);
+        std::fs::write(cfg.join("shortcuts.vdf"), crate::vdf::write_binary(&file)).unwrap();
+        assert_eq!(located().shortcut, Some(first));
+        // The one that ran has a Proton folder, so it wins.
+        std::fs::create_dir_all(steam.join(format!("steamapps/compatdata/{ran}/pfx"))).unwrap();
+        let g = located();
+        assert_eq!((g.appid, g.steam_id()), (55550, ran));
+        assert_eq!(proton_prefix(&g), steam.join(format!("steamapps/compatdata/{ran}/pfx")));
+
+        // Its launch options: set, seen, taken out; the other entries stay as they were.
+        if steam_running() {
+            return; // the dev box's own Steam: the edit refuses, as it should
+        }
+        let w = Path::new("/data/steam-wrapper.sh");
+        assert!(!crate::launch::launch_option_ready(&steam, ran, w));
+        assert_eq!(crate::launch::set_launch_option(&steam, ran, w, true).unwrap(), 1);
+        assert!(crate::launch::launch_option_ready(&steam, ran, w));
+        assert!(!crate::launch::launch_option_ready(&steam, first, w));
+        assert_eq!(crate::shortcuts::launch_options(&steam, ran), ["\"/data/steam-wrapper.sh\" %command%"]);
+        crate::launch::set_launch_option(&steam, ran, w, false).unwrap();
+        assert_eq!(crate::shortcuts::launch_options(&steam, ran), [""]);
     }
 
     #[test]

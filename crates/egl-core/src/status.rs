@@ -80,12 +80,9 @@ pub fn locate(game: &Game, state: &State, roots: &[PathBuf]) -> Option<GameInsta
     if game.steam.is_empty() {
         return None; // built from the player's disc: there is no store copy to find
     }
-    if let Some(dir) = state.manual_folders.get(&game.id) {
-        if let Some(g) = steam::from_folder(dir, &game.steam) {
-            return Some(g);
-        }
-    }
-    steam::find_game(roots, &game.steam)
+    let picked = state.manual_folders.get(&game.id).and_then(|dir| steam::from_folder(dir, &game.steam));
+    let found = picked.or_else(|| steam::find_game(roots, &game.steam))?;
+    Some(if cfg!(windows) { found } else { found.through_shortcut(roots) })
 }
 
 pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
@@ -132,7 +129,7 @@ pub fn scan(catalog: &Catalog, state: &State, data: &Path) -> Vec<GameStatus> {
                 cfg!(windows) || found.as_ref().is_some_and(|f| steam::proton_prefix(f).join("drive_c").is_dir());
             let launch_ready = cfg!(windows)
                 || match (steam_root, &found) {
-                    (Some(root), Some(f)) => crate::launch::launch_option_ready(root, f.appid, &wrapper),
+                    (Some(root), Some(f)) => crate::launch::launch_option_ready(root, f.steam_id(), &wrapper),
                     _ => false,
                 };
             let disc = g.disc.as_ref().map(|d| {

@@ -33,10 +33,11 @@ It sits on top of each mod: the mods keep their own launchers and updaters.
 
 ## Catalog
 
-`catalog/catalog.json` lists the games, their Steam apps (the version most players use first, so SFxT checks
-55550 GFWL before 209120), and per mod: its launcher, the option that names the game folder, its release
-channels (repo, tag and asset patterns) and its log folders. The app reads the copy on `main` of this repo,
-then the last copy it fetched, then the one built in. While the repo is private the built-in copy is used.
+`catalog/catalog.json` lists the games, their Steam apps (the version most players use first, so SFxT checks 55550
+GFWL before 209120, unless Steam's own manifest says which one is installed), and per mod: its launcher, the option
+that names the game folder, its release channels (repo, tag and asset patterns) and its log folders. The app reads the
+copy on `main` of this repo, then the last copy it fetched, then the one built in. While the repo is private the
+built-in copy is used.
 
 Adding a mod or a channel is a catalog change, not a code change. To try a catalog edit before publishing it,
 start the app with `EMBER_GAMES_CATALOG=<file>`; to try another release repo for a channel,

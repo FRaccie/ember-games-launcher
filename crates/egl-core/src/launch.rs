@@ -21,7 +21,7 @@ pub enum LaunchError {
     UnsafePath(String),
     #[error("Steam file {0}: {1}")]
     Vdf(String, vdf::VdfError),
-    #[error("start the game once from Steam first, so Proton makes its prefix")]
+    #[error("start this copy of the game once from Steam first, so Proton makes its folder")]
     NoPrefix,
 }
 
@@ -40,7 +40,8 @@ pub fn game_arg<'a>(game: &'a Game, install: &GameInstall) -> Option<&'a str> {
     let arg = game.module.game_arg.as_deref()?;
     match game.module.game_arg_when {
         GameArgWhen::Always => Some(arg),
-        GameArgWhen::Picked => install.manual.then_some(arg),
+        // A copy Steam did not install is not where the mod would look by itself.
+        GameArgWhen::Picked => (install.manual || install.shortcut.is_some()).then_some(arg),
     }
 }
 
@@ -52,9 +53,29 @@ pub fn windows_args(game: &Game, install: &GameInstall) -> Vec<String> {
     }
 }
 
+/// A non-Steam entry takes no arguments from outside, so "with -ember" is this file instead,
+/// made right before Steam is asked to start the entry. The wrapper takes it away again.
+fn ember_flag(data: &Path, shortcut: u32) -> PathBuf {
+    data.join(format!("launch/{shortcut}.ember"))
+}
+
+fn shortcut_url(shortcut: u32) -> String {
+    format!("steam://rungameid/{}", crate::shortcuts::rungameid(shortcut))
+}
+
+/// Linux: the shell line that has Steam start the game with Ember (for the mod's own Steam entry).
+pub fn start_line(data: &Path, install: &GameInstall) -> Result<String, LaunchError> {
+    let Some(id) = install.shortcut else {
+        return Ok(format!("exec steam -applaunch {} -ember", install.appid));
+    };
+    let flag = ember_flag(data, id);
+    check_safe(&flag.to_string_lossy())?;
+    Ok(format!("touch \"{}\"\nexec steam {}", flag.display(), shortcut_url(id)))
+}
+
 /// Starts the mod. Windows: its launcher, in its folder. Linux: Steam starts
 /// the game with -ember, and the wrapper runs the mod's launcher instead.
-pub fn start(game: &Game, install: &GameInstall, dir: &Path) -> Result<(), LaunchError> {
+pub fn start(data: &Path, game: &Game, install: &GameInstall, dir: &Path) -> Result<(), LaunchError> {
     let launcher = dir.join(&game.module.launcher);
     if !launcher.is_file() {
         return Err(LaunchError::NotInstalled);
@@ -68,7 +89,16 @@ pub fn start(game: &Game, install: &GameInstall, dir: &Path) -> Result<(), Launc
             Some(root) => steam::steam_command(root),
             None => std::process::Command::new("steam"),
         };
-        steam::spawn_reaped(cmd.args(["-applaunch", &install.appid.to_string(), "-ember"]))?;
+        match install.shortcut {
+            Some(id) => {
+                crate::install::write_atomic(&ember_flag(data, id), b"")?;
+                cmd.arg(shortcut_url(id));
+            }
+            None => {
+                cmd.args(["-applaunch", &install.appid.to_string(), "-ember"]);
+            }
+        }
+        steam::spawn_reaped(&mut cmd)?;
     }
     Ok(())
 }
@@ -78,21 +108,32 @@ pub const WRAPPER: &str = r#"#!/bin/bash
 #   "<this file>" %command%
 # With -ember in the command, the game's exe is swapped for the Ember launcher
 # named in launch/<appid>.conf, inside the game's own Proton session. Without
-# -ember (the game's own Play button) the plain game starts.
-[[ " $* " == *" -ember "* ]] || exec "$@"
+# -ember (the game's own Play button) the plain game starts. A non-Steam entry has
+# no app id (SteamAppId is then whatever the game's steam_appid.txt says) and takes
+# no arguments: its id is the name of its Proton folder, and a fresh
+# launch/<id>.ember file stands for -ember.
 here=$(dirname "$(readlink -f "$0")")
-conf="$here/launch/${SteamAppId:-${STEAM_COMPAT_APP_ID:-none}}.conf"
+id=${SteamAppId:-${STEAM_COMPAT_APP_ID:-none}}
+[ "$STEAM_COMPAT_APP_ID" = 0 ] && id=$(basename "${STEAM_COMPAT_DATA_PATH:-none}")
+flag="$here/launch/$id.ember"
+ember=
+[[ " $* " == *" -ember "* ]] && ember=1
+[ -n "$(find "$flag" -mmin -3 2>/dev/null)" ] && ember=1
+rm -f "$flag"
+[ -n "$ember" ] || exec "$@"
+conf="$here/launch/$id.conf"
 args=()
 for a in "$@"; do [ "$a" = -ember ] || args+=("$a"); done
 [ -f "$conf" ] || { echo "ember-games: no $conf; starting the plain game" >&2; exec "${args[@]}"; }
-exe= launcher= gamearg=
+exe= launcher= gamearg= gamedir=
 while IFS='=' read -r k v; do
-  case "$k" in GAME_EXE) exe=$v ;; LAUNCHER) launcher=$v ;; GAME_ARG) gamearg=$v ;; esac
+  case "$k" in GAME_EXE) exe=$v ;; LAUNCHER) launcher=$v ;; GAME_ARG) gamearg=$v ;; GAME_DIR) gamedir=$v ;; esac
 done < "$conf"
 [ -f "$launcher" ] || { echo "ember-games: $launcher is gone; starting the plain game" >&2; exec "${args[@]}"; }
-# Ember's launchers look for the game where Steam says it is.
-if [ -n "$STEAM_COMPAT_INSTALL_PATH" ]; then
-  win="Z:${STEAM_COMPAT_INSTALL_PATH//\//\\}"
+# Ember's launchers look for the game where Steam says it is (a non-Steam entry: where the player said).
+gamedir=${gamedir:-$STEAM_COMPAT_INSTALL_PATH}
+if [ -n "$gamedir" ]; then
+  win="Z:${gamedir//\//\\}"
   export STEAM_APP_PATH="$win"
 fi
 shopt -s nocasematch
@@ -133,12 +174,16 @@ pub fn write_wrapper(data: &Path, game: &Game, install: &GameInstall, dir: &Path
     }
     let app = game.steam.iter().find(|a| a.appid == install.appid).unwrap_or(&game.steam[0]);
     let exe = Path::new(&app.exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let conf = format!(
+    let mut conf = format!(
         "GAME_EXE={exe}\nLAUNCHER={}\nGAME_ARG={}\n",
         launcher.display(),
         game_arg(game, install).unwrap_or_default()
     );
-    crate::install::write_atomic(&data.join(format!("launch/{}.conf", install.appid)), conf.as_bytes())?;
+    if install.shortcut.is_some() {
+        check_safe(&install.dir.to_string_lossy())?;
+        conf += &format!("GAME_DIR={}\n", install.dir.display());
+    }
+    crate::install::write_atomic(&data.join(format!("launch/{}.conf", install.steam_id())), conf.as_bytes())?;
     Ok(wrapper)
 }
 
@@ -207,21 +252,25 @@ pub fn without_wrapper(old: &str, wrapper: &str) -> String {
     }
 }
 
-/// Puts the wrapper in (or takes it out of) the game's launch option for
-/// every Steam user. Steam must be closed.
-pub fn set_launch_option(steam_root: &Path, appid: u32, wrapper: &Path, on: bool) -> Result<usize, LaunchError> {
+/// Puts the wrapper in (or takes it out of) the launch option of the game (an app or a non-Steam
+/// entry) for every Steam user. Steam must be closed.
+pub fn set_launch_option(steam_root: &Path, id: u32, wrapper: &Path, on: bool) -> Result<usize, LaunchError> {
     if steam::steam_running() {
         return Err(LaunchError::SteamRunning("launch options"));
     }
     let wrapper = wrapper.to_string_lossy();
+    let edit = |old: &str| if on { with_wrapper(old, &wrapper) } else { without_wrapper(old, &wrapper) };
+    if crate::shortcuts::is_shortcut(id) {
+        return crate::shortcuts::edit_launch_options(steam_root, id, edit);
+    }
     let mut changed = 0;
     for user in steam::users(steam_root) {
         let path = user.join("config/localconfig.vdf");
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let mut root = vdf::parse_text(&text).map_err(|e| LaunchError::Vdf(path.display().to_string(), e))?;
-        let app = root.child_path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", &appid.to_string()]);
+        let app = root.child_path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", &id.to_string()]);
         let old = app.str("LaunchOptions").unwrap_or("").to_string();
-        let new = if on { with_wrapper(&old, &wrapper) } else { without_wrapper(&old, &wrapper) };
+        let new = edit(&old);
         if new != old {
             app.set("LaunchOptions", &new);
             std::fs::copy(&path, path.with_extension("vdf.bak"))?;
@@ -233,8 +282,12 @@ pub fn set_launch_option(steam_root: &Path, appid: u32, wrapper: &Path, on: bool
 }
 
 /// Whether every user's launch option for the game has the wrapper.
-pub fn launch_option_ready(steam_root: &Path, appid: u32, wrapper: &Path) -> bool {
+pub fn launch_option_ready(steam_root: &Path, id: u32, wrapper: &Path) -> bool {
     let wrapper = wrapper.to_string_lossy();
+    if crate::shortcuts::is_shortcut(id) {
+        let options = crate::shortcuts::launch_options(steam_root, id);
+        return !options.is_empty() && options.iter().all(|o| has_wrapper(o, &wrapper));
+    }
     let users = steam::users(steam_root);
     !users.is_empty()
         && users.iter().all(|u| {
@@ -242,7 +295,7 @@ pub fn launch_option_ready(steam_root: &Path, appid: u32, wrapper: &Path) -> boo
                 .ok()
                 .and_then(|t| vdf::parse_text(&t).ok())
                 .and_then(|r| {
-                    r.path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", &appid.to_string()])
+                    r.path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", &id.to_string()])
                         .and_then(|a| a.str("LaunchOptions"))
                         .map(|o| has_wrapper(o, &wrapper))
                 })
@@ -263,6 +316,7 @@ mod tests {
             dir: PathBuf::from("D:/Steam/steamapps/common/Street Fighter X Tekken"),
             exe: PathBuf::from("D:/Steam/steamapps/common/Street Fighter X Tekken/SFTK.exe"),
             manual,
+            shortcut: None,
         };
         let sfxt = c.game("sfxt").unwrap();
         // Found in a Steam library: SFxT Ember starts the copy chosen on its own folder page.
@@ -351,6 +405,7 @@ mod tests {
                 .args(["printf", "%s|"])
                 .args(args)
                 .env("SteamAppId", "357190")
+                .env("STEAM_COMPAT_APP_ID", "357190")
                 .env("STEAM_COMPAT_INSTALL_PATH", "/lib/common/UMVC3")
                 .output()
                 .unwrap();
@@ -364,5 +419,39 @@ mod tests {
             run(&["proton", "waitforexitandrun", "/lib/common/UMVC3/umvc3.exe", "-ember"]),
             format!("proton|waitforexitandrun|{}|--game|Z:\\lib\\common\\UMVC3|", launcher.display())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapper_script_starts_ember_once_for_a_non_steam_entry() {
+        let t = tempfile::tempdir().unwrap();
+        let w = t.path().join("steam-wrapper.sh");
+        std::fs::write(&w, WRAPPER).unwrap();
+        std::fs::create_dir_all(t.path().join("launch")).unwrap();
+        let launcher = t.path().join("sfxt-ember-launcher.exe");
+        std::fs::write(&launcher, "").unwrap();
+        std::fs::write(
+            t.path().join("launch/2415919106.conf"),
+            format!("GAME_EXE=SFTK.exe\nLAUNCHER={}\nGAME_ARG=--game\nGAME_DIR=/g/SFxT 1.2\n", launcher.display()),
+        )
+        .unwrap();
+        let run = || {
+            let o = std::process::Command::new("bash")
+                .arg(&w)
+                .args(["printf", "%s|", "proton", "/g/SFxT 1.2/SFTK.exe"])
+                // As Steam sets them for a copy with a steam_appid.txt.
+                .env("SteamAppId", "480")
+                .env("STEAM_COMPAT_APP_ID", "0")
+                .env("STEAM_COMPAT_DATA_PATH", "/s/steamapps/compatdata/2415919106")
+                .env("STEAM_COMPAT_INSTALL_PATH", "\"/g/SFxT 1.2/\"")
+                .output()
+                .unwrap();
+            String::from_utf8(o.stdout).unwrap()
+        };
+        let plain = "proton|/g/SFxT 1.2/SFTK.exe|";
+        assert_eq!(run(), plain);
+        std::fs::write(ember_flag(t.path(), 2415919106), "").unwrap();
+        assert_eq!(run(), format!("proton|{}|--game|Z:\\g\\SFxT 1.2|", launcher.display()));
+        assert_eq!(run(), plain, "the flag counts once");
     }
 }

@@ -613,6 +613,7 @@ mod tests {
             dir: PathBuf::new(),
             exe: PathBuf::new(),
             manual: false,
+            shortcut: None,
         };
         let src = LogSource { dir: "{appdata}/umvc3e".into(), files: vec!["*.log".into()], dumps: Vec::new() };
         assert_eq!(

@@ -211,10 +211,9 @@ pub fn proton_for(steam: &[PathBuf], appid: u32) -> Option<String> {
     })
 }
 
-/// The Proton that last ran the game's prefix (`compatdata/<appid>/version`, e.g. 11.0-100).
-pub fn proton_last_run(game_dir: &Path, appid: u32) -> Option<String> {
-    let lib = game_dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == "steamapps"))?;
-    let v = std::fs::read_to_string(lib.join("compatdata").join(appid.to_string()).join("version")).ok()?;
+/// The Proton that last ran the game's prefix (`compatdata/<id>/version`, beside `pfx`; e.g. 11.0-100).
+pub fn proton_last_run(prefix: &Path) -> Option<String> {
+    let v = std::fs::read_to_string(prefix.with_file_name("version")).ok()?;
     Some(v.trim().to_string()).filter(|v| !v.is_empty() && v.len() < 40)
 }
 

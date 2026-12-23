@@ -99,7 +99,10 @@ pub fn entry_for(
         })
     } else {
         let script = data.join(format!("play-{}.sh", game.id));
-        let body = format!("#!/bin/sh\n# {name}: starts the game through Steam with -ember (Ember Games Launcher).\nexec steam -applaunch {} -ember\n", install.appid);
+        let body = format!(
+            "#!/bin/sh\n# {name}: starts the game through Steam with -ember (Ember Games Launcher).\n{}\n",
+            crate::launch::start_line(data, install)?
+        );
         crate::install::write_atomic(&script, body.as_bytes())?;
         #[cfg(unix)]
         {
@@ -246,6 +249,84 @@ pub fn remove_all(steam_root: &Path, name: &str) -> Result<(), LaunchError> {
         }
     }
     Ok(())
+}
+
+/// Whether a Steam id is a non-Steam entry's (see `shortcut_appid`), not an app's.
+pub fn is_shortcut(id: u32) -> bool {
+    id & 0x8000_0000 != 0
+}
+
+/// The entries of a shortcuts.vdf.
+fn items(file: &Bin) -> &[(String, Bin)] {
+    match file.get("shortcuts") {
+        Some(Bin::Map(items)) => items,
+        _ => &[],
+    }
+}
+
+fn id_of(entry: &Bin) -> Option<u32> {
+    entry.get("appid").and_then(Bin::as_int).map(|i| i as u32)
+}
+
+/// The ids of the Steam entries (of every Steam user) that start this exe.
+pub fn ids_for_exe(steam_root: &Path, exe: &Path) -> Vec<u32> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let exe = real(exe);
+    let mut out = Vec::new();
+    for user in steam::users(steam_root) {
+        let Ok(file) = read_file(&shortcuts_file(&user)) else { continue };
+        for (_, v) in items(&file) {
+            let starts = v.get("exe").and_then(Bin::as_str).map(|e| real(Path::new(e.trim().trim_matches('"'))));
+            if let Some(id) = id_of(v).filter(|id| is_shortcut(*id) && starts.as_ref() == Some(&exe)) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// The launch options of the entry with this id, for each Steam user who has it.
+pub fn launch_options(steam_root: &Path, id: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    for user in steam::users(steam_root) {
+        let Ok(file) = read_file(&shortcuts_file(&user)) else { continue };
+        let own = items(&file).iter().filter(|(_, v)| id_of(v) == Some(id));
+        out.extend(own.map(|(_, v)| v.get("launchoptions").and_then(Bin::as_str).unwrap_or("").to_string()));
+    }
+    out
+}
+
+/// Changes the launch options of the entry with this id, for every Steam user who has it.
+/// Returns how many files changed. Steam must be closed.
+pub fn edit_launch_options(steam_root: &Path, id: u32, new: impl Fn(&str) -> String) -> Result<usize, LaunchError> {
+    let mut changed = 0;
+    for user in steam::users(steam_root) {
+        let path = shortcuts_file(&user);
+        let mut file = read_file(&path)?;
+        let Bin::Map(root) = &mut file else { continue };
+        let Some((_, Bin::Map(list))) = root.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("shortcuts")) else {
+            continue;
+        };
+        let mut edited = false;
+        for (_, v) in list.iter_mut().filter(|(_, v)| id_of(v) == Some(id)) {
+            let Bin::Map(fields) = v else { continue };
+            let at = fields.iter().position(|(k, _)| k.eq_ignore_ascii_case("LaunchOptions"));
+            let old = at.and_then(|i| fields[i].1.as_str()).unwrap_or("").to_string();
+            let next = new(&old);
+            if next != old {
+                match at {
+                    Some(i) => fields[i].1 = Bin::Str(next),
+                    None => fields.push(("LaunchOptions".into(), Bin::Str(next))),
+                }
+                edited = true;
+            }
+        }
+        if edited {
+            write_file(&path, &file)?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
 }
 
 /// The exe of every Steam entry of every Steam user, as Steam stores it (quoted).
