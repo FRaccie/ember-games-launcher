@@ -698,11 +698,11 @@ fn play(app: tauri::State<App>, id: String) -> Res<()> {
     let rec = app.state.lock().unwrap().mods.get(&id).cloned().ok_or("install the mod first")?;
     if !cfg!(windows) {
         let root = steam::steam_roots().into_iter().next().ok_or("Steam was not found")?;
-        if !launch::launch_option_ready(&root, found.appid, &app.data.join("steam-wrapper.sh")) {
+        if !launch::launch_option_ready(&root, found.steam_id(), &app.data.join("steam-wrapper.sh")) {
             return Err("steam-setup".into());
         }
     }
-    launch::start(&game, &found, &rec.dir).map_err(|e| e.to_string())
+    launch::start(&app.data, &game, &found, &rec.dir).map_err(|e| e.to_string())
 }
 
 /// Makes these Steam edits. With Steam closed: now. With Steam running (only when `restart`):
@@ -747,7 +747,8 @@ fn hand_off(data: &Path, root: PathBuf, edits: Vec<steamedit::Edit>) -> Res<()> 
         .or_else(|| std::env::current_exe().ok())
         .ok_or("the launcher's own file was not found")?;
     let mut run = std::process::Command::new("systemd-run");
-    run.args(["--user", "--collect", "--quiet"]);
+    // KillMode: the helper starts Steam and ends; systemd must not end that Steam with it.
+    run.args(["--user", "--collect", "--quiet", "--property=KillMode=process"]);
     for var in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PATH", "HOME"] {
         if let Ok(v) = std::env::var(var) {
             run.arg(format!("--setenv={var}={v}"));
@@ -818,11 +819,13 @@ async fn deck_layout(app: tauri::State<'_, App>, on: bool) -> Res<usize> {
 /// Linux: puts the wrapper in front of the game's launch option.
 #[tauri::command]
 async fn steam_setup(app: tauri::State<'_, App>, id: String, restart: bool) -> Res<()> {
-    let (_, found) = app.located(&id)?;
-    let wrapper = app.data.join("steam-wrapper.sh");
+    let (game, found) = app.located(&id)?;
+    let rec = app.state.lock().unwrap().mods.get(&id).cloned().ok_or("install the mod first")?;
+    // Again, for the id Steam runs the game as now: the player may have added it to Steam anew.
+    let wrapper = launch::write_wrapper(&app.data, &game, &found, &rec.dir).map_err(|e| e.to_string())?;
     let data = app.data.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        steam_edit(&data, restart, vec![steamedit::Edit::LaunchOption { appid: found.appid, wrapper, on: true }])
+        steam_edit(&data, restart, vec![steamedit::Edit::LaunchOption { appid: found.steam_id(), wrapper, on: true }])
     })
     .await
     .map_err(|e| e.to_string())?
@@ -878,8 +881,8 @@ async fn add_to_steam(handle: tauri::AppHandle, app: tauri::State<'_, App>, id: 
     let mut edits = Vec::new();
     if !cfg!(windows) {
         edits.push(steamedit::Edit::LaunchOption {
-            appid: found.appid,
-            wrapper: app.data.join("steam-wrapper.sh"),
+            appid: found.steam_id(),
+            wrapper: launch::write_wrapper(&app.data, &game, &found, &rec.dir).map_err(|e| e.to_string())?,
             on: true,
         });
     }

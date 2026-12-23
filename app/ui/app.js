@@ -149,7 +149,7 @@ function renderDetail() {
   rows.push(row("Game folder", !g.game ? "Not found in any Steam library"
     : g.modChoosesGame ? `${g.modName} starts the copy chosen in it (found here: ${g.game.dir})` : g.game.dir,
     g.game ? "Change" : "Pick folder", 'data-do="find"'));
-  if (g.versionLabel) rows.push(row("Version found", g.versionLabel + " (app " + g.game.appid + ")"));
+  if (g.versionLabel) rows.push(row("Version found", g.game.shortcut ? "Your own copy, through its non-Steam entry in Steam" : g.versionLabel + " (app " + g.game.appid + ")"));
   const have = g.installed ? g.installed.tag : "Not installed";
   const avail = !l ? "Checking…"
     : l.release ? l.release.tag + heldNote(l.held)
@@ -163,7 +163,7 @@ function renderDetail() {
   rows.push(row("Runs with", ov.platform === "linux" ? "Proton, in the game's own prefix" : "Windows, direct"));
 
   let note = "";
-  if (s.act === "prefix") note = `<div class="note warn">Proton has not made this game's folder yet. Start ${esc(g.name)} once from Steam, quit it, then come back.</div>`;
+  if (s.act === "prefix") note = `<div class="note warn">Proton has not made this game's folder yet. Start ${esc(g.name)} once from Steam, quit it, then come back.${g.game.shortcut ? "" : " If this copy was not installed by Steam: add the game's exe in this folder to Steam as a non-Steam game, turn on Proton for it (Properties, Compatibility), then start it once."}</div>`;
   if (s.act === "adopt") note = `<div class="note stacked">
       <p>${esc(g.modName)} is already on this PC. The launcher can take that copy over: it updates and checks it in place, keeps your settings, and adds no second copy.</p>
       <div class="rows">${g.existing.map((c, i) => `<div class="row"><span class="k">${esc(SOURCES[c.source] || c.source)}</span>

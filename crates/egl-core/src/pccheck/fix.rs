@@ -513,6 +513,7 @@ mod tests {
             dir: gamedir.clone(),
             exe: gamedir.join("SSFIV.exe"),
             manual: true,
+            shortcut: None,
         };
         let r = apply("file-off:d3d9.dll", Some((&g, Some(&i), None)), &data).unwrap();
         assert!(r.contains("d3d9.dll"), "{r}");

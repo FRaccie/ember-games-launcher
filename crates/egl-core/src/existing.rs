@@ -377,6 +377,7 @@ mod tests {
             dir: lib.join("steamapps/common/x"),
             exe: lib.join("steamapps/common/x/SSFIV.exe"),
             manual: false,
+            shortcut: None,
         };
         let ember = lib.join("steamapps/compatdata/45760/pfx/drive_c/Ember");
         std::fs::create_dir_all(&ember).unwrap();
